@@ -339,6 +339,7 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         base = f"{scheme}://{network[0]}:{network[1]}" if network else str(request.base_url).rstrip("/")
         dev_prefix = f"$env:FARM_DEVICE='{device}'; " if device else ""
         ps_cmd = (
+            "$env:FARM_SETUP_BAT='1'; "
             f"{dev_prefix}"
             "$p = New-Object System.Net.WebProxy; "
             "[System.Net.WebRequest]::DefaultWebProxy = $p; "

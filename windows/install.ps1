@@ -1,34 +1,34 @@
-<#
+﻿<#
 .SYNOPSIS
     Blender 渲染农场 · Windows 原生 NVIDIA 节点全自动一键安装与上线脚本
 .DESCRIPTION
     从局域网主控机自动下载节点代码、检测 NVIDIA 显卡与 Blender 4.2+、
     按需安装 uv（或复用本机 Python）、向同网段主控机自动注册节点密钥、
     创建桌面快捷方式并立即上线接单；任何步骤失败都会自动上报到主控网页。
-.EXAMPLE
-    irm 'http://192.168.10.132:8765/windows/install.ps1' | iex
+    同时兼容 PowerShell 5.1/7 的 irm | iex 与本地 -File 执行。
 #>
 
-[CmdletBinding()]
-param(
-    [string]$Url = "{{BASE}}",
-    [string]$Key = $env:FARM_KEY,
-    [string]$NodeName = $env:FARM_NODE_NAME,
-    [string]$Device = $(if ($env:FARM_DEVICE) { $env:FARM_DEVICE } else { "0" }),
-    [string]$Blender = $env:FARM_BLENDER,
-    [string]$Label = $env:FARM_LABEL,
-    [string]$Dir = $(if ($env:FARM_DIR) { $env:FARM_DIR } else { Join-Path $HOME "render-node" }),
-    [switch]$NoStart
-)
-
 $ErrorActionPreference = "Stop"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$OutputEncoding = [System.Text.Encoding]::UTF8
+try {
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    $OutputEncoding = [System.Text.Encoding]::UTF8
+} catch {}
+
+$Url = "{{BASE}}"
+if ($Url -eq "{{BASE}}" -or [string]::IsNullOrWhiteSpace($Url)) { $Url = $env:FARM_URL }
+$Key = $env:FARM_KEY
+$NodeName = $env:FARM_NODE_NAME
+$Device = if ($env:FARM_DEVICE) { $env:FARM_DEVICE } else { "0" }
+$Blender = $env:FARM_BLENDER
+$Label = $env:FARM_LABEL
+$Dir = if ($env:FARM_DIR) { $env:FARM_DIR } else { Join-Path $HOME "render-node" }
+$NoStart = ($env:FARM_NO_START -eq "1" -or $env:FARM_NO_START -eq "true")
 
 $script:CurrentStep = "初始化"
 $script:DetectedGpu = ""
 $script:DetectedBlender = ""
 $script:BaseUrl = ""
+$script:ReportedFailure = $false
 
 function Write-Step([string]$Msg) {
     $script:CurrentStep = $Msg
@@ -86,7 +86,8 @@ function Fail-Step([string]$Message, [string]$Detail = "") {
         Write-Host $Detail -ForegroundColor DarkGray
     }
     Send-SetupReport -Status "failed" -Message $Message -Detail $Detail
-    exit 1
+    $script:ReportedFailure = $true
+    throw $Message
 }
 
 function Find-BlenderPath([string]$Explicit) {
@@ -128,12 +129,8 @@ try {
     Write-Host "==================================================" -ForegroundColor Cyan
 
     # 1. 解析主控机地址
-    if ($Url -eq "{{BASE}}" -or [string]::IsNullOrWhiteSpace($Url)) {
-        if ($env:FARM_URL) {
-            $Url = $env:FARM_URL
-        } else {
-            $Url = Read-Host "请输入主控机地址（例如 http://192.168.10.132:8765）"
-        }
+    if ([string]::IsNullOrWhiteSpace($Url)) {
+        $Url = Read-Host "请输入主控机地址（例如 http://192.168.10.132:8765）"
     }
     $Url = $Url.Trim().TrimEnd("/")
     if ($Url -notmatch "^https?://") {
@@ -287,8 +284,8 @@ try {
     if ($Label) { $workerArgs += @("--label", $Label) }
 
     if ($NoStart) {
-        Write-Ok "安装完成（已指定 -NoStart）。"
-        exit 0
+        Write-Ok "安装完成（已指定 FARM_NO_START）。"
+        return
     }
 
     $script:CurrentStep = "启动渲染节点进程"
@@ -313,7 +310,13 @@ try {
         Pop-Location
     }
 } catch {
-    $errMsg = $_.Exception.Message
-    $errDetail = ($_ | Out-String)
-    Fail-Step $errMsg $errDetail
+    if (-not $script:ReportedFailure) {
+        $errMsg = $_.Exception.Message
+        $errDetail = ($_ | Out-String)
+        Write-Host "  [错误] $errMsg" -ForegroundColor Red
+        Send-SetupReport -Status "failed" -Message $errMsg -Detail $errDetail
+    }
+    if ($env:FARM_SETUP_BAT -eq "1") {
+        exit 1
+    }
 }

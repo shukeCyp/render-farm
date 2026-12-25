@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Blender 渲染农场 · Windows 原生 NVIDIA 节点全自动一键安装与上线脚本
 .DESCRIPTION
@@ -226,7 +226,7 @@ function Install-PortableBlender([string]$NodeDir) {
             $oldPref = $ErrorActionPreference
             $ErrorActionPreference = "Continue"
             try {
-                & $curlCmd.Source -fL --retry 3 --progress-bar -o $zipPath $BLENDER_URL
+                & $curlCmd.Source -fL --ssl-no-revoke --retry 3 --progress-bar -o $zipPath $BLENDER_URL
                 $dlCode = $LASTEXITCODE
             } finally {
                 $ErrorActionPreference = $oldPref
@@ -439,11 +439,25 @@ try {
 
     # 6. 自动向同网段主控机注册节点密钥并上线
     Write-Step "5/5 自动注册节点并上线接单"
+    $stateDir = Join-Path $Dir ".win-node"
+    New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
+    $idFile = Join-Path $stateDir "machine-id.txt"
+    $machineId = ""
+    if (Test-Path -LiteralPath $idFile -PathType Leaf) {
+        $machineId = (Get-Content -LiteralPath $idFile -Raw -ErrorAction SilentlyContinue).Trim()
+    }
+    if ($machineId -notmatch "^[a-f0-9]{6}$") {
+        $machineId = ([Guid]::NewGuid().ToString("N")).Substring(0, 6)
+        [System.IO.File]::WriteAllText($idFile, $machineId, (New-Object System.Text.UTF8Encoding($false)))
+    }
     if ([string]::IsNullOrWhiteSpace($Key)) {
         if ([string]::IsNullOrWhiteSpace($NodeName)) {
             $safeHost = ($env:COMPUTERNAME -replace '[^A-Za-z0-9_-]', '-').Trim('-')
             if (-not $safeHost) { $safeHost = "pc" }
-            $NodeName = "win-$safeHost-gpu$Device"
+            $suffix = "-$machineId-gpu$Device"
+            $maxHost = 48 - $suffix.Length
+            if ($safeHost.Length -gt $maxHost) { $safeHost = $safeHost.Substring(0, $maxHost).TrimEnd('-') }
+            $NodeName = "win-$safeHost$suffix"
             if ($NodeName.Length -gt 48) { $NodeName = $NodeName.Substring(0, 48).TrimEnd('-') }
         }
         try {
@@ -478,19 +492,21 @@ try {
 
     $script:CurrentStep = "启动渲染节点进程"
     Write-Ok "正在启动渲染节点（GPU 索引 $Device），按 Ctrl+C 可随时停止..."
+    $runLog = Join-Path $stateDir "last-run-gpu$Device.log"
     Push-Location $Dir
     $oldPref = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
         $env:PYTHONUTF8 = "1"
+        $env:PYTHONUNBUFFERED = "1"
         if ($uvCmd -and $uvCmd.Source) {
-            & $uvCmd.Source run --no-project --with httpx python windows\run_worker.py @workerArgs
+            & $uvCmd.Source run --no-project --with httpx python windows\run_worker.py @workerArgs 2>&1 | Tee-Object -FilePath $runLog
         } elseif ($pyInfo -and $pyInfo.Name -eq "py") {
-            & $pyInfo.Path -3 windows\run_worker.py @workerArgs
+            & $pyInfo.Path -3 windows\run_worker.py @workerArgs 2>&1 | Tee-Object -FilePath $runLog
         } elseif ($pyInfo) {
-            & $pyInfo.Path windows\run_worker.py @workerArgs
+            & $pyInfo.Path windows\run_worker.py @workerArgs 2>&1 | Tee-Object -FilePath $runLog
         } else {
-            & python windows\run_worker.py @workerArgs
+            & python windows\run_worker.py @workerArgs 2>&1 | Tee-Object -FilePath $runLog
         }
         $code = $LASTEXITCODE
     } finally {
@@ -498,8 +514,12 @@ try {
         Pop-Location
     }
     if ($code -and $code -ne 0) {
+        $tail = ""
+        if (Test-Path -LiteralPath $runLog -PathType Leaf) {
+            $tail = ((Get-Content -LiteralPath $runLog -Tail 25 -ErrorAction SilentlyContinue) -join "`n")
+        }
         Fail-Step "渲染节点进程异常退出（退出码 $code）。请检查上方 Blender / CUDA 预检日志。" (
-            "PowerShell: $($PSVersionTable.PSVersion) | Dir: $Dir | Device: $Device"
+            "PowerShell: $($PSVersionTable.PSVersion) | Dir: $Dir | Device: $Device`n$tail"
         )
     }
 } catch {

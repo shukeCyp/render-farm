@@ -400,16 +400,39 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
 
     if lan:
         report_file = q.path / "windows-reports.json"
+        peers_file = q.path / "windows-peers.json"
 
         @app.post("/windows/enroll", include_in_schema=False)
-        def windows_enroll(req: Enroll | None = None):
+        def windows_enroll(request: Request, req: Enroll | None = None):
+            peer = request.client.host if request.client else ""
             raw = re.sub(r"[^a-zA-Z0-9_-]+", "-", (req.name if req else "").strip()).strip("-")
-            clean = raw[:48] if raw else "win-" + secrets.token_hex(4)
+            base_name = raw[:48] if raw else "win-" + secrets.token_hex(4)
+            clean = base_name
+            try:
+                peers = json.loads(peers_file.read_text(encoding="utf-8"))
+                if not isinstance(peers, dict):
+                    peers = {}
+            except (OSError, ValueError):
+                peers = {}
+            # Never kick an existing worker belonging to a different LAN host (e.g. cloned Windows hostnames).
+            owner_peer = peers.get(clean)
+            if owner_peer and peer and owner_peer != peer:
+                suffix = "-" + peer.rsplit(".", 1)[-1]
+                clean = base_name[: 48 - len(suffix)].rstrip("-") + suffix
+                if peers.get(clean) and peers.get(clean) != peer:
+                    suffix = "-" + secrets.token_hex(3)
+                    clean = base_name[: 48 - len(suffix)].rstrip("-") + suffix
             with q.db() as db:
                 row = db.execute("SELECT role FROM keys WHERE name=?", (clean,)).fetchone()
                 if row and row["role"] != "worker":
                     clean = (clean[:42] + "-node") if len(clean) > 42 else clean + "-node"
             token = q.key(clean, "worker", rotate=True)
+            if peer:
+                peers[clean] = peer
+                tmp = peers_file.with_suffix(".tmp")
+                tmp.write_text(json.dumps(peers, ensure_ascii=False), encoding="utf-8")
+                tmp.chmod(0o600)
+                os.replace(tmp, peers_file)
             return {"name": clean, "token": token, "url": f"http://{network[0]}:{network[1]}"}
 
         @app.post("/windows/report", include_in_schema=False)

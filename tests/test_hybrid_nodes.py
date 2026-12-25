@@ -208,6 +208,30 @@ def test_lan_windows_setup_page_script_and_bundle(tmp_path):
         )
         assert claim.status_code == 200
 
+        # A second cloned Windows PC with the exact same hostname must get a distinct name
+        # and must NOT invalidate the first PC's key.
+        with TestClient(app, base_url=ORIGIN, client=("192.168.19.52", 41001)) as pc2:
+            pc2_enrolled = pc2.post("/windows/enroll", json={"name": "win-STUDIO PC-gpu0"}).json()
+            assert pc2_enrolled["name"] == "win-STUDIO-PC-gpu0-52"
+            assert pc2_enrolled["token"] != re_enrolled["token"]
+            assert (
+                pc2.post(
+                    "/internal/claim",
+                    headers={"Authorization": "Bearer " + pc2_enrolled["token"]},
+                    json={"gpu": "LOCAL", "kinds": ["blender"], "platform": "windows"},
+                ).status_code
+                == 200
+            )
+        # First PC's key is still valid!
+        assert (
+            client.post(
+                "/internal/claim",
+                headers={"Authorization": "Bearer " + re_enrolled["token"]},
+                json={"gpu": "LOCAL", "kinds": ["blender"], "platform": "windows"},
+            ).status_code
+            == 200
+        )
+
         bundle = client.get("/windows/bundle.zip")
         assert bundle.status_code == 200
         assert bundle.headers["content-type"] == "application/zip"

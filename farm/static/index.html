@@ -112,8 +112,17 @@
             </div>
             <fieldset id="scene-options">
               <div class="fields">
-                <label>帧号<input id="frame" type="number" value="1" min="1" max="1048574" step="1" required></label>
+                <label>帧号 / 起始帧<input id="frame" type="number" value="1" min="1" max="1048574" step="1" required></label>
+                <label>结束帧（留空单帧）<input id="frame-end" type="number" min="1" max="1048574" step="1" placeholder="连渲时填写"></label>
+              </div>
+              <div class="fields">
                 <label>采样数<input id="samples" type="number" value="32" min="1" max="4096" step="1" required></label>
+                <label>渲染范围
+                  <select id="frame-mode">
+                    <option value="single">单帧 / 指定结束帧</option>
+                    <option value="all">整镜头连渲（按场景起止帧打包 ZIP）</option>
+                  </select>
+                </label>
               </div>
               <details id="advanced">
                 <summary>渲染设置 <span id="summary">Cycles</span></summary>

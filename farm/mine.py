@@ -17,7 +17,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from .render import GPU_TYPES, KINDS
+from .render import GPU_TYPES, KINDS, is_sequence
 from .store import GIB, Queue, digest
 
 
@@ -54,7 +54,8 @@ def transfer(q, account, session, gpu, job, *, node=None):
             raise ValueError("上次执行中断。为避免重复消耗，请检查会话再手动提交")
     with tempfile.TemporaryDirectory(dir=q.path) as tmp:
         source = Path(tmp) / ("input" + suffix)
-        result = Path(tmp) / ("out.png" if job["kind"] == "blender" else "out.mp4")
+        out_ext = "mp4" if job["kind"] == "ffmpeg" else ("zip" if is_sequence(job["options"]) else "png")
+        result = Path(tmp) / f"out.{out_ext}"
         os.link(q.files / (ident + ".src"), source)
         argv = [
             sys.executable,
@@ -69,12 +70,13 @@ def transfer(q, account, session, gpu, job, *, node=None):
             gpu,
         ]
         for key, value in job["options"].items():
+            flag = key.replace("_", "-")
             if type(value) is bool:
-                argv += ["--" + ("" if value else "no-") + key]
+                argv += ["--" + ("" if value else "no-") + flag]
             elif key == "camera":
                 argv += ["--camera=" + value]
             else:
-                argv += ["--" + key, str(value)]
+                argv += ["--" + flag, str(value)]
         print(f"个人会话 {session} · {gpu} · {ident}", flush=True)
         proc = subprocess.Popen([*argv, source, result], stdin=subprocess.DEVNULL, start_new_session=True)
         try:

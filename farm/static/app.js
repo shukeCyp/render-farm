@@ -11,7 +11,7 @@
   });
   const fileTypes = {
     ffmpeg: { accept: ".mp4,.mov", hint: "MP4 / MOV · 最大 1 GiB", output: "FFmpeg 转码 · 输出 H.264 MP4" },
-    blender: { accept: ".blend", hint: "已打包的 .blend · 最大 1 GiB", output: "Blender · 输出单帧 PNG" },
+    blender: { accept: ".blend", hint: "已打包的 .blend · 最大 1 GiB", output: "Blender · 单帧输出 PNG，整镜头/帧段连渲输出 ZIP" },
   };
   const engines = { cycles: "Cycles", eevee: "EEVEE", workbench: "Workbench" };
   let session = null;
@@ -225,6 +225,12 @@
     const engine = $("engine").value;
     const graphics = scene && engine !== "cycles";
     const cpu = $("gpu").value === "CPU";
+    const allFrames = $("frame-mode")?.value === "all";
+    if ($("frame-end")) {
+      $("frame-end").disabled = allFrames;
+      if (allFrames) $("frame-end").value = "";
+    }
+    $("frame").disabled = allFrames;
     $("gpu").querySelector('[value="CPU"]').disabled = session?.pool?.mode === "mine" || graphics;
     for (const option of $("engine").options) option.disabled = cpu && option.value !== "cycles";
     $("summary").textContent = engines[engine];
@@ -257,6 +263,15 @@
       params.set("camera", camera);
     }
     params.set("engine", engine);
+    if ($("frame-mode")?.value === "all") {
+      params.set("all_frames", "true");
+    } else if ($("frame-end")?.value !== "") {
+      const startF = $("frame").valueAsNumber;
+      const endF = $("frame-end").valueAsNumber;
+      if (endF < startF) throw new Error("结束帧不能小于起始帧。");
+      if (endF - startF + 1 > 5000) throw new Error("单次连渲最多支持 5000 帧。");
+      params.set("frame_end", String(endF));
+    }
     for (const id of ["frame", "samples", "width", "height", "scale", "seed", "denoise", "transparent"]) {
       const field = $(id);
       if (field.disabled || field.value === "") continue;
@@ -273,6 +288,7 @@
   document.querySelectorAll('input[name="kind"]').forEach(radio => radio.addEventListener("change", configure));
   $("gpu").addEventListener("change", () => { engineSettings(); availability(); });
   $("engine").addEventListener("change", engineSettings);
+  $("frame-mode")?.addEventListener("change", engineSettings);
   $("file").addEventListener("change", event => selectFile(event.target.files[0]));
   $("drop").addEventListener("dragover", event => {
     event.preventDefault();
@@ -378,7 +394,12 @@
     const options = job.options || {};
     const rawGpu = job.assigned_gpu || (job.gpu === "auto" ? "自动匹配 GPU" : job.gpu);
     const gpu = rawGpu === "LOCAL" ? "Windows GPU" : rawGpu;
-    const settings = scene ? "Blender " + (engines[options.engine] || "Cycles") + " · 第 " + options.frame + " 帧 · " + options.samples + " 采样"
+    const frameText = options.all_frames
+      ? "整镜头连渲"
+      : options.frame_end !== undefined
+        ? "第 " + options.frame + "–" + options.frame_end + " 帧"
+        : "第 " + options.frame + " 帧";
+    const settings = scene ? "Blender " + (engines[options.engine] || "Cycles") + " · " + frameText + " · " + options.samples + " 采样"
       : "FFmpeg · " + (options.height ? "最高 " + options.height + "p" : "原始高度");
     const meta = [settings];
     if (scene && options.width) meta.push(options.width + " × " + options.height);
@@ -424,7 +445,8 @@
         const blob = await request(s, path + "/result", "GET", true);
         if (session !== s) return;
         const link = document.createElement("a");
-        const suffix = job.kind === "blender" ? ".png" : ".mp4";
+        const seq = job.kind === "blender" && (job.options?.all_frames || job.options?.frame_end !== undefined);
+        const suffix = job.kind === "ffmpeg" ? ".mp4" : seq ? ".zip" : ".png";
         link.download = job.name.replace(/\.[^.]+$/, "") + "-" + job.id.slice(0, 8) + suffix;
         link.href = URL.createObjectURL(blob);
         document.body.append(link);

@@ -26,7 +26,7 @@ from fastapi_offline import FastAPIOffline
 from pydantic import BaseModel, Field
 
 from .hub import PROBE, ROOT, lan_subnet, private
-from .render import validate
+from .render import is_sequence, validate
 from .store import GIB, Queue, show
 
 STATIC = Path(__file__).with_name("static")
@@ -573,11 +573,22 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         transparent: bool | None = Query(None, description="透明背景"),
         seed: int | None = Query(None, ge=0, le=2147483647, description="Cycles 随机种子"),
         camera: str | None = Query(None, min_length=1, max_length=128, description="相机对象名称"),
-        frame: int = Query(1, ge=1, le=1048574, description="Blender 帧号"),
+        frame: int = Query(1, ge=1, le=1048574, description="Blender 帧号（连渲时为起始帧）"),
+        frame_end: int | None = Query(
+            None,
+            ge=1,
+            le=1048574,
+            description="连渲结束帧；设置后在同进程内连续渲染 frame..frame_end 并打包为 ZIP 返回",
+        ),
+        frame_step: int | None = Query(None, ge=1, le=100, description="连渲帧步长（默认 1，仅连渲可用）"),
+        all_frames: bool | None = Query(
+            None,
+            description="设为 true 时按场景自带起止帧在单进程内整镜头连渲并打包为 ZIP 返回（与 frame_end 互斥）",
+        ),
         samples: int = Query(32, ge=1, le=4096, description="采样数。Workbench 支持 1、5、8、11、16、32"),
         owner=Depends(member),
     ) -> Job:
-        """上传已打包的 .blend（最大 1 GiB），渲染单帧 PNG。个人桌面版只接受 Blender 任务。"""
+        """上传已打包的 .blend（最大 1 GiB），支持单帧 PNG 或整镜头/帧段同进程连渲 ZIP。个人桌面版只接受 Blender 任务。"""
         fields = {
             "width": width,
             "scale": scale,
@@ -585,6 +596,9 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
             "transparent": transparent,
             "seed": seed,
             "camera": camera,
+            "frame_end": frame_end,
+            "frame_step": frame_step,
+            "all_frames": all_frames,
         }
         if set(request.query_params) - {
             "name",
@@ -655,7 +669,7 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         response_class=FileResponse,
         responses={
             200: {
-                "description": "单帧 RGBA PNG" if desktop else "PNG 或 MP4 文件",
+                "description": "单帧 RGBA PNG 或整镜头/帧段 PNG 序列 ZIP" if desktop else "PNG、ZIP 或 MP4 文件",
                 "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
             },
             409: {"description": "结果尚不可用"},
@@ -666,7 +680,8 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
             row = q.owned(db, owner, job_id)
             if row["status"] != "succeeded":
                 raise HTTPException(409, "结果尚不可用")
-            suffix = ".png" if row["kind"] == "blender" else ".mp4"
+            options = json.loads(row["options"])
+            suffix = ".mp4" if row["kind"] == "ffmpeg" else (".zip" if is_sequence(options) else ".png")
             return FileResponse(
                 q.files / (job_id + ".out"), filename=job_id + suffix, media_type="application/octet-stream"
             )

@@ -14,7 +14,7 @@ from pathlib import Path
 from subprocess import PIPE, STDOUT, run
 
 from .diagnostics import diagnose, kernel_environment
-from .render import GPU_TYPES
+from .render import GPU_TYPES, is_sequence
 
 CHUNK = 24 * 1024 * 1024
 REMOTE_BASE = "/content"
@@ -197,6 +197,9 @@ def _session_arguments(parser, argv):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="仅渲染本人选定的一个文件，使用已有 cm 会话。")
     parser.add_argument("--frame", type=int, default=1)
+    parser.add_argument("--frame-end", type=int)
+    parser.add_argument("--frame-step", type=int)
+    parser.add_argument("--all-frames", action=argparse.BooleanOptionalAction)
     parser.add_argument("--samples", type=int, default=32)
     parser.add_argument("--height", type=int)
     parser.add_argument("--width", type=int)
@@ -220,13 +223,26 @@ def main(argv=None):
     optional = {
         k: v
         for k, v in vars(args).items()
-        if k in {"width", "scale", "denoise", "transparent", "engine", "seed", "camera"} and v is not None
+        if k
+        in {
+            "width",
+            "scale",
+            "denoise",
+            "transparent",
+            "engine",
+            "seed",
+            "camera",
+            "frame_end",
+            "frame_step",
+            "all_frames",
+        }
+        and v is not None
     }
     if suffix == ".blend":
-        kind, output = "blender", ".png"
         options = {"frame": args.frame, "samples": args.samples, **optional}
         if args.height is not None:
             options["height"] = args.height
+        kind, output = "blender", (".zip" if is_sequence(options) else ".png")
     else:
         if args.frame != 1 or args.samples != 32 or optional:
             parser.error("视频转码仅支持 --height")

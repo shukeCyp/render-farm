@@ -35,7 +35,8 @@ GET http://192.168.10.58:8765/v1/jobs?limit=50 列出最近任务。上传超时
 - name 必填，带 .blend 扩展名的文件名，不含目录，最长 140 字符，按 UTF-8 URL 编码。kind 固定为 blender，可省略。
 - gpu 默认 auto，匹配已接入的任意 GPU（包括局域网 Windows NVIDIA 显卡与 Colab GPU），支持指定 LOCAL（Windows 显卡）、L4、T4、G4、A100 或 H100。
 - engine 默认 cycles（CUDA）。可选 eevee、workbench，需 NVIDIA 后台图形环境。渲染失败时先报告，不自行更换引擎。
-- frame 默认 1，范围 1–1048574。samples 默认 32，范围 1–4096。Workbench 仅支持 1、5、8、11、16、32。
+- frame 默认 1，范围 1–1048574（连渲时为起始帧）。samples 默认 32，范围 1–4096。Workbench 仅支持 1、5、8、11、16、32。
+- all_frames 设为 true 时按 `.blend` 场景自带起止帧在单进程内整镜头连渲并打包为 `.zip`（与 frame_end 互斥）；frame_end 可指定结束帧连渲并打包 `.zip`，frame_step 为步长（1–100）。
 - width 和 height 同时指定，各 16–8192 像素。省略时沿用场景。scale 为 1–200 的百分比，指定宽高时默认 100。缩放后总像素不超过 8192²。
 - transparent 为 true 或 false，可控制透明背景。camera 指定相机对象名称，最长 128 字符。省略时使用场景设置。
 - denoise 为 true 或 false，seed 为 0–2147483647，仅 Cycles 支持这两项。

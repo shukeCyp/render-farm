@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .render import DEVICES, GIB, KINDS, LOCAL_GPU, _binary, detect_nvidia_gpu, validate
+from .render import DEVICES, GIB, KINDS, LOCAL_GPU, _binary, detect_nvidia_gpu, is_sequence, validate
 
 IMAGE = "render-node:1"
 JOB_TIMEOUT = 2 * 3600
@@ -76,7 +76,7 @@ def command(args, kind, folder=None, job=None, container=None):
     if probe:
         return [*cmd, "--check"]
     ext = "mp4" if kind == "ffmpeg" else "blend"
-    result = "mp4" if kind == "ffmpeg" else "png"
+    result = "mp4" if kind == "ffmpeg" else ("zip" if is_sequence(job["options"]) else "png")
     return [
         *cmd,
         "--options",
@@ -91,6 +91,7 @@ def _worker_env(args) -> dict[str, str]:
     if _is_native(args) and args.gpu != "CPU":
         env["CUDA_VISIBLE_DEVICES"] = str(args.device)
         env["FARM_GPU_INDEX"] = str(args.device)
+        env.setdefault("FARM_GPU_CACHE", str(Path.home() / ".cache" / "render-farm-gpu"))
     if getattr(args, "blender", None):
         env["BLENDER_BIN"] = str(Path(args.blender).expanduser().resolve())
     return env
@@ -197,7 +198,8 @@ def process(client, args, job):
         (folder / "in").mkdir()
         (folder / "out").mkdir()
         source = folder / "in" / ("input.mp4" if job["kind"] == "ffmpeg" else "input.blend")
-        dest = folder / "out" / ("output.mp4" if job["kind"] == "ffmpeg" else "output.png")
+        out_ext = "mp4" if job["kind"] == "ffmpeg" else ("zip" if is_sequence(job["options"]) else "png")
+        dest = folder / "out" / f"output.{out_ext}"
         error = "transfer"
         try:
             with client.stream("GET", base + "/source", headers=headers) as r, source.open("xb") as f:

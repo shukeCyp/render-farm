@@ -424,3 +424,131 @@ def test_clipboard_helpers():
         manager._copy("hello")
         assert run.call_args.args[0] == ["clip"]
         assert run.call_args.kwargs["input"] == "hello".encode("utf-16le")
+
+
+def test_whole_shot_sequence_render_validation_and_zip_output(tmp_path, monkeypatch):
+    import zipfile
+
+    renderer.validate("blender", {"all_frames": True, "engine": "eevee", "samples": 24}, "LOCAL")
+    renderer.validate("blender", {"frame": 10, "frame_end": 20, "frame_step": 2}, "LOCAL")
+    for bad in (
+        {"all_frames": True, "frame_end": 10},
+        {"frame": 20, "frame_end": 10},
+        {"frame": 1, "frame_step": 2},
+        {"frame": 1, "frame_end": 6000},
+    ):
+        with pytest.raises(ValueError):
+            renderer.validate("blender", bad, "LOCAL")
+
+    # Verify single-process multi-frame loop in _BLENDER_SCRIPT
+    rendered_files = []
+    frames_dir = tmp_path / "seq_frames"
+    scene = SimpleNamespace(
+        frame_start=3,
+        frame_end=5,
+        render=SimpleNamespace(
+            resolution_x=64,
+            resolution_y=64,
+            resolution_percentage=100,
+            image_settings=SimpleNamespace(),
+            filepath="",
+        ),
+        frame_set=lambda n: None,
+        eevee=SimpleNamespace(),
+        display=SimpleNamespace(),
+        cycles=SimpleNamespace(),
+    )
+    cuda_dev = SimpleNamespace(type="CUDA", name="NVIDIA RTX 4060", use=False)
+    prefs = SimpleNamespace(
+        compute_device_type="NONE",
+        devices=[cuda_dev],
+        refresh_devices=lambda: None,
+        has_active_device=lambda: cuda_dev.use,
+    )
+
+    def fake_render(write_still=False):
+        assert write_still
+        p = tmp_path / scene.render.filepath
+        p.write_bytes(b"\x89PNG\r\n\x1a\nframe")
+        rendered_files.append(p.name)
+        return {"FINISHED"}
+
+    bpy_stub = SimpleNamespace(
+        context=SimpleNamespace(
+            scene=scene,
+            preferences=SimpleNamespace(addons={"cycles": SimpleNamespace(preferences=prefs)}),
+        ),
+        ops=SimpleNamespace(
+            wm=SimpleNamespace(open_mainfile=lambda **kw: {"FINISHED"}),
+            render=SimpleNamespace(render=fake_render),
+        ),
+        utils=SimpleNamespace(blend_paths=lambda **kw: []),
+    )
+    monkeypatch.setitem(sys.modules, "bpy", bpy_stub)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "blender",
+            "--",
+            "LOCAL",
+            str(tmp_path / "shot.blend"),
+            str(frames_dir),
+            json.dumps({"all_frames": True, "engine": "cycles", "samples": 4}),
+            "normal",
+        ],
+    )
+    exec(renderer._BLENDER_SCRIPT, {})  # noqa: S102
+    assert rendered_files == ["0003.png", "0004.png", "0005.png"]
+
+    # Verify _execute packs rendered PNG frames into a ZIP
+    src = tmp_path / "shot.blend"
+    src.write_bytes(b"BLENDER")
+    dest = tmp_path / "shot.zip"
+    monkeypatch.setattr(renderer, "_binary", lambda name: name)
+    monkeypatch.setattr(renderer, "_verify_gpu", lambda gpu, work: None)
+
+    def fake_run(argv, work):
+        out_dir = tmp_path / argv[argv.index("--") + 3]
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for n in (1, 2):
+            (out_dir / f"{n:04d}.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes([n]))
+
+    monkeypatch.setattr(renderer, "_run", fake_run)
+    renderer.render("blender", src, dest, {"frame": 1, "frame_end": 2}, "LOCAL")
+    with zipfile.ZipFile(dest) as zf:
+        assert sorted(zf.namelist()) == ["0001.png", "0002.png"]
+
+    # Worker command uses .zip for sequence jobs and configures GPU shader cache
+    args = SimpleNamespace(demo=False, native=True, gpu="LOCAL", device=0, blender=None)
+    cmd = worker.command(args, "blender", tmp_path, {"options": {"all_frames": True}})
+    assert cmd[-1].endswith("output.zip")
+    assert "FARM_GPU_CACHE" in worker._worker_env(args)
+
+    # API accepts all_frames=true and returns .zip Content-Disposition
+    with patch.object(hub.sys, "platform", "test"):
+        app = api.create_app(tmp_path / "api", mode="mine", network=NETWORK, lan=True)
+    wtoken = app.state.queue.key("win-seq", "worker")
+    with TestClient(app, base_url=ORIGIN, client=("192.168.19.51", 41000)) as client:
+        job = client.post(
+            "/v1/jobs?name=EP02_S08.blend&gpu=auto&engine=eevee&all_frames=true&samples=24",
+            headers=SEND,
+            content=b"BLENDER-SHOT",
+        )
+        assert job.status_code == 202, job.text
+        jid = job.json()["id"]
+        assert job.json()["options"]["all_frames"] is True
+        wh = {"Authorization": "Bearer " + wtoken}
+        claimed = client.post(
+            "/internal/claim", headers=wh, json={"gpu": "LOCAL", "kinds": ["blender"], "platform": "windows"}
+        ).json()
+        assert claimed["id"] == jid and claimed["options"]["all_frames"] is True
+        up = client.put(
+            f"/internal/{jid}/result",
+            headers=wh | {"X-Lease": claimed["lease"]} | SEND,
+            content=dest.read_bytes(),
+        )
+        assert up.status_code == 200
+        dl = client.get(f"/v1/jobs/{jid}/result")
+        assert dl.status_code == 200
+        assert ".zip" in dl.headers["content-disposition"]

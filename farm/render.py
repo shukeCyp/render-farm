@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 GIB = 1024**3
@@ -25,6 +26,11 @@ DEVICES = ("CPU", *GPU_TYPES, LOCAL_GPU)
 G4_PATTERN = r"\b(?:G4|RTX\s+PRO\s+6000\s+Blackwell)\b"
 MAC_BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
 MAX_PIXELS = 8192 * 8192
+MAX_SEQUENCE_FRAMES = 5000
+
+
+def is_sequence(options: dict) -> bool:
+    return bool(options.get("all_frames") or options.get("frame_end") is not None)
 
 
 def validate(kind: str, options: dict, gpu: str) -> None:
@@ -48,6 +54,8 @@ def validate(kind: str, options: dict, gpu: str) -> None:
             raise ValueError("宽度和高度必须同时设置")
         limits = {
             "frame": range(1, 1_048_575),
+            "frame_end": range(1, 1_048_575),
+            "frame_step": range(1, 101),
             "samples": range(1, 4097),
             "scale": range(1, 201),
             "width": range(16, 8193),
@@ -56,19 +64,31 @@ def validate(kind: str, options: dict, gpu: str) -> None:
         }
         if engine == "workbench":
             limits["samples"] = (1, 5, 8, 11, 16, 32)
-        for field in ("transparent", "denoise"):
+        for field in ("transparent", "denoise", "all_frames"):
             if field in options and type(options[field]) is not bool:
                 raise ValueError(f"{field} 必须是布尔值")
+        if options.get("all_frames") and "frame_end" in options:
+            raise ValueError("all_frames 与 frame_end 不能同时指定")
+        if "frame_step" in options and not is_sequence(options):
+            raise ValueError("frame_step 仅适用于多帧连渲（all_frames 或 frame_end）")
         if "camera" in options:
             camera = options["camera"]
             if not isinstance(camera, str) or not camera.strip() or len(camera) > 128 or "\0" in camera:
                 raise ValueError("请提供有效的相机对象名，最多 128 字符")
-        allowed = set(limits) | {"transparent", "denoise", "engine", "camera"}
+        allowed = set(limits) | {"transparent", "denoise", "all_frames", "engine", "camera"}
     if options.keys() - allowed:
         raise ValueError("渲染参数必须是该任务支持的 JSON 对象")
     for name, valid in limits.items():
         if name in options and (type(options[name]) is not int or options[name] not in valid):
             raise ValueError(f"渲染参数 {name} 超出范围")
+    if kind == "blender" and "frame_end" in options:
+        start = options.get("frame", 1)
+        end = options["frame_end"]
+        step = options.get("frame_step", 1)
+        if end < start:
+            raise ValueError("结束帧不能小于起始帧")
+        if ((end - start) // step) + 1 > MAX_SEQUENCE_FRAMES:
+            raise ValueError(f"单次连渲最多支持 {MAX_SEQUENCE_FRAMES} 帧")
     if (
         "width" in options
         and options["width"] * options["height"] * options.get("scale", 100) ** 2 > MAX_PIXELS * 10000
@@ -172,6 +192,7 @@ def _run(argv: list[str], work: Path, *, capture: bool = False) -> str:
             "NUMBER_OF_PROCESSORS",
             "PROCESSOR_ARCHITECTURE",
             "PATHEXT",
+            "LOCALAPPDATA",
         ]
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env.update(
@@ -186,6 +207,16 @@ def _run(argv: list[str], work: Path, *, capture: bool = False) -> str:
     )
     if sys.platform == "win32":
         env["USERPROFILE"] = str(work)
+    # Persist GPU shader/OptiX caches across jobs on native nodes to avoid recompiling every render.
+    cache_root = os.environ.get("FARM_GPU_CACHE", "").strip()
+    if cache_root:
+        cache_dir = Path(cache_root)
+        with contextlib.suppress(OSError):
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            env["CUDA_CACHE_PATH"] = str(cache_dir / "cuda")
+            env["OPTIX_CACHE_PATH"] = str(cache_dir / "optix")
+            env["__GL_SHADER_DISK_CACHE_PATH"] = str(cache_dir / "gl")
+            env["MESA_SHADER_CACHE_DIR"] = str(cache_dir / "mesa")
     if "--cycles-device" in argv and "CUDA" in argv:
         # The command-line Cycles override uses every visible CUDA device.
         env["CUDA_VISIBLE_DEVICES"] = env.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
@@ -420,13 +451,31 @@ if source or probe == "smoke":
         settings.film_transparent = options["transparent"]
     settings.use_compositing = settings.use_sequencer = settings.use_freestyle = False
     settings.use_multiview = settings.use_stamp = False
-    settings.filepath = dest
     settings.image_settings.file_format = "PNG"
     settings.image_settings.color_mode = "RGBA"
     settings.image_settings.color_depth = "8"
-    if "FINISHED" not in bpy.ops.render.render(write_still=True):
-        raise RuntimeError("Render failed")
-""".replace("__G4_PATTERN__", repr(G4_PATTERN))
+    if probe != "smoke" and (options.get("all_frames") or options.get("frame_end") is not None):
+        start_f = scene.frame_start if options.get("all_frames") else options.get("frame", 1)
+        end_f = scene.frame_end if options.get("all_frames") else options["frame_end"]
+        step_f = options.get("frame_step", 1)
+        if end_f < start_f:
+            raise RuntimeError(f"Invalid scene frame range: {start_f}..{end_f}")
+        total_f = ((end_f - start_f) // step_f) + 1
+        if total_f > __MAX_SEQUENCE_FRAMES__:
+            raise RuntimeError(f"Frame sequence exceeds limit ({total_f} > __MAX_SEQUENCE_FRAMES__)")
+        os.makedirs(dest, exist_ok=True)
+        for frame_no in range(start_f, end_f + 1, step_f):
+            scene.frame_set(frame_no)
+            settings.filepath = os.path.join(dest, f"{frame_no:04d}.png")
+            if "FINISHED" not in bpy.ops.render.render(write_still=True):
+                raise RuntimeError(f"Render failed at frame {frame_no}")
+    else:
+        settings.filepath = dest
+        if "FINISHED" not in bpy.ops.render.render(write_still=True):
+            raise RuntimeError("Render failed")
+""".replace("__G4_PATTERN__", repr(G4_PATTERN)).replace(
+    "__MAX_SEQUENCE_FRAMES__", str(MAX_SEQUENCE_FRAMES)
+)
 
 
 def _blender(gpu: str, src: Path | None, out: Path, options: dict, *, smoke: bool = False) -> list[str]:
@@ -465,10 +514,22 @@ def _execute(
         if kind == "ffmpeg":
             out = work / "result.mp4"
             argv = _ffmpeg(gpu, source, out, options.get("height", 0))
+            _run(argv, work)
+        elif not smoke and is_sequence(options):
+            frames_dir = work / "frames"
+            argv = _blender(gpu, source, frames_dir, options, smoke=False)
+            _run(argv, work)
+            rendered = sorted(p for p in frames_dir.glob("*.png") if p.is_file() and not p.is_symlink())
+            if not rendered:
+                raise RuntimeError("未生成任何序列帧 PNG")
+            out = work / "result.zip"
+            with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as zf:
+                for png in rendered:
+                    zf.write(png, png.name)
         else:
             out = work / "result.png"
             argv = _blender(gpu, source, out, options, smoke=smoke)
-        _run(argv, work)
+            _run(argv, work)
         if (dest is not None or smoke) and (out.is_symlink() or not out.is_file() or out.stat().st_size == 0):
             raise RuntimeError("未生成有效产物")
         if smoke:

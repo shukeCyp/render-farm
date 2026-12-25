@@ -10,9 +10,11 @@ import contextlib
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 FROZEN = bool(getattr(sys, "frozen", False))
 ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parents[1]
@@ -93,14 +95,33 @@ def main() -> int:
     print("==========================================")
 
     if not url:
-        url = _prompt("请输入 Linux 主控机地址（如 http://192.168.1.20:8765）").rstrip("/")
-    if not url.startswith(("http://", "https://")):
-        url = "http://" + url
+        url = _prompt("请输入 Linux 主控机地址（如 http://192.168.1.20:8765）")
     if not token:
         token = _prompt("请粘贴 Linux 管理端生成的节点密钥（rf_...）")
     if not url or not token:
         print("地址或密钥不能为空。", file=sys.stderr)
         return 1
+    if "://" not in url:
+        url = "http://" + url
+    parsed = urlsplit(url)
+    try:
+        _ = parsed.port
+    except ValueError:
+        print("主控机端口格式无效，请填写如 http://192.168.1.20:8765 的服务根地址。", file=sys.stderr)
+        return 1
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.netloc.endswith(":")
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in {"", "/"}
+    ):
+        print("主控机地址格式无效，请填写如 http://192.168.1.20:8765 的服务根地址。", file=sys.stderr)
+        return 1
+    url = url.rstrip("/")
 
     key_file.write_text(token + "\n", encoding="utf-8")
     if sys.platform != "win32":
@@ -139,6 +160,9 @@ def main() -> int:
     if FROZEN:
         from farm.worker import main as worker_main
 
+        if hasattr(signal, "SIGTERM"):
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
         sys.argv = [sys.argv[0], *worker_args]
         worker_main()
         return 0

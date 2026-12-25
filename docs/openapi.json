@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "渲染农场 · 成员接口",
-    "description": "在 Authorize 中输入成员密钥。先看节点，再上传文件。auto 只分配 L4 或 T4，本机试跑请选择 CPU。可排队等待节点，结果保留 72 小时。时间为 Unix 秒。仅提交有权处理的可信素材。",
+    "description": "在 Authorize 中输入成员密钥。先看节点，再上传文件。auto 只分配 GPU，本机试跑请选择 CPU。可排队等待节点，结果保留 72 小时。时间为 Unix 秒。仅提交有权处理的可信素材。",
     "version": "1.0"
   },
   "paths": {
@@ -80,9 +80,13 @@
             "schema": {
               "enum": [
                 "auto",
+                "LOCAL",
                 "L4",
                 "T4",
-                "CPU"
+                "CPU",
+                "G4",
+                "A100",
+                "H100"
               ],
               "type": "string",
               "default": "auto",
@@ -561,7 +565,11 @@
               "auto",
               "CPU",
               "T4",
-              "L4"
+              "L4",
+              "G4",
+              "A100",
+              "H100",
+              "LOCAL"
             ],
             "title": "Gpu"
           },
@@ -572,7 +580,11 @@
                 "enum": [
                   "CPU",
                   "T4",
-                  "L4"
+                  "L4",
+                  "G4",
+                  "A100",
+                  "H100",
+                  "LOCAL"
                 ]
               },
               {
@@ -655,7 +667,11 @@
             "enum": [
               "CPU",
               "T4",
-              "L4"
+              "L4",
+              "G4",
+              "A100",
+              "H100",
+              "LOCAL"
             ],
             "title": "Gpu"
           },

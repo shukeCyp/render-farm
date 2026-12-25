@@ -151,8 +151,8 @@
   function showPool({nodes, queue, mode, blender_only}) {
     const solo = mode === "mine";
     $("mode").textContent = solo ? "渲染节点池（Windows + Colab）" : mode === "demo" ? "本机试跑" : "团队农场";
-    $("node-label").textContent = solo ? "在线节点" : "在线节点";
-    $("idle-label").textContent = solo ? "空闲节点" : "空闲节点";
+    $("node-label").textContent = "在线节点";
+    $("idle-label").textContent = "空闲节点";
     $("solo").hidden = !solo;
     $("types").hidden = $("ffmpeg").disabled = solo && blender_only === true;
     if ($("ffmpeg").disabled && kind() === "ffmpeg") {

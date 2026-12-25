@@ -48,6 +48,7 @@
   };
   const farmSessionRe = /^render-(auto|t4|l4|g4|a100|h100)-[1-5](-|$)/;
 
+  const platformLabel = (p) => ({ linux: "Linux", macos: "macOS", windows: "Windows" }[p] || "Windows");
   const fmt = (n) => (Number.isFinite(n) ? n.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) : "—");
   const clock = (t) => (t ? new Date(t * 1000).toLocaleTimeString("zh-CN", { hour12: false }) : "—");
 
@@ -348,7 +349,9 @@
     }
 
     if (!cred) {
-      const nextNum = (state.workers || []).length + 1;
+      const existing = new Set((state.workers || []).map((w) => w.name));
+      let nextNum = 1;
+      while (existing.has("win-pc" + nextNum)) nextNum++;
       $("win-node-name").value = "win-pc" + nextNum;
     }
 
@@ -814,7 +817,7 @@
         const nameBox = el("div", undefined, "acc-head");
         nameBox.append(
           el("b", w.name),
-          el("span", w.platform === "linux" ? "Linux" : "Windows", "mini-badge muted"),
+          el("span", platformLabel(w.platform), "mini-badge muted"),
         );
         cell(tr, nameBox);
 
@@ -1204,7 +1207,7 @@
     const workerRows = winWorkers.map((w) => ({
       isWorker: true,
       worker: w,
-      alias: w.platform === "linux" ? "Linux" : "Windows",
+      alias: platformLabel(w.platform),
       session: w.name,
       label: w.label,
       gpu: w.gpu,

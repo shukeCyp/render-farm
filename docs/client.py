@@ -18,7 +18,9 @@ def main():
     parser.add_argument("--key", type=Path, help="成员密钥文件，省略时在终端隐藏输入")
     parser.add_argument("--ca", type=Path, help="内部 HTTPS 根证书")
     parser.add_argument("--allow-lan-http", action="store_true", help="仅供受保护的测试网络使用")
-    parser.add_argument("--gpu", choices=["auto", "L4", "T4", "CPU"], default="auto")
+    parser.add_argument(
+        "--gpu", choices=["auto", "LOCAL", "L4", "T4", "G4", "A100", "H100", "CPU"], default="auto"
+    )
     parser.add_argument("--height", type=int, choices=[0, 720, 1080, 2160], default=0)
     parser.add_argument("--samples", type=int, default=32)
     parser.add_argument("--frame", type=int, default=1)

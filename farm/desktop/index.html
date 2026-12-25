@@ -251,9 +251,9 @@
         <span class="mono-url" id="worker-server-url"></span>
       </div>
       <div class="guide-steps">
-        <span><b>1.</b> Windows 安装 Blender 与 Python（或 uv），确保 NVIDIA 驱动正常。</span>
-        <span><b>2.</b> 将本项目的 <code>farm</code> 与 <code>windows</code> 目录复制到 Windows 电脑。</span>
-        <span><b>3.</b> 点击上方「添加 Windows 节点」拿到密钥，双击 <code>windows\启动渲染节点.bat</code> 填入即可自动接单。</span>
+        <span><b>1.</b> Windows 安装 Blender 4.2+（推荐 5.2.x）并确保 NVIDIA 驱动正常。</span>
+        <span><b>2.</b> 从 Releases 下载 <code>render-farm-windows-node-exe-*.zip</code>（免装 Python/Docker）解压，或使用源码包中的 <code>farm</code> 与 <code>windows</code> 目录。</span>
+        <span><b>3.</b> 点击上方「添加 Windows 节点」拿到密钥，双击 <code>启动渲染节点.bat</code> 填入地址与密钥即可自动接单。</span>
       </div>
     </div>
   </section>
@@ -529,13 +529,13 @@
           </div>
         </div>
         <div class="cred-field">
-          <span class="field-cap">Windows 命令行一键启动（在项目根目录执行）</span>
+          <span class="field-cap">Windows 命令行一键启动（在 exe 解压目录或 windows 目录执行）</span>
           <div class="cred-line">
             <code id="win-cred-cmd"></code>
             <button type="button" class="sm primary" id="win-copy-cmd">复制命令</button>
           </div>
         </div>
-        <p class="plan-note">也可以在 Windows 电脑直接双击 <code>windows\启动渲染节点.bat</code>，按提示粘贴上方地址和密钥，后续双击自动重连。</p>
+        <p class="plan-note">也可以在 Windows 电脑直接双击 <code>启动渲染节点.bat</code>，按提示粘贴上方地址和密钥，后续双击自动重连。</p>
       </div>
     </div>
 

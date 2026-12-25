@@ -152,9 +152,9 @@ def check(client):
         "传输自检失败，未提交渲染任务",
     )
     cards = {}
-    for gpu in ("L4", "T4", "G4", "A100", "H100"):
+    for gpu in ("LOCAL", "L4", "T4", "G4", "A100", "H100"):
         selected = [n for n in nodes if n["gpu"] == gpu]
-        if not selected and gpu not in {"L4","T4"}:
+        if not selected and gpu not in {"L4", "T4"}:
             continue
         cards[gpu] = {"bound": len(selected), "idle": sum(not n["busy"] for n in selected)}
     emit(
@@ -200,8 +200,11 @@ def sample(client, args):
     destination(args.dest, "blender")
     pool = client.api("GET", "/v1/pool")
     require(
-        any(n["gpu"] in {"T4", "L4", "G4", "A100", "H100"} and args.gpu in {"auto", n["gpu"]} for n in pool["nodes"]),
-        "尚未接入匹配的 GPU，未提交测试任务。请先在主机勾选账号并完成 Blender 准备。",
+        any(
+            n["gpu"] in {"LOCAL", "T4", "L4", "G4", "A100", "H100"} and args.gpu in {"auto", n["gpu"]}
+            for n in pool["nodes"]
+        ),
+        "尚未接入匹配的 GPU，未提交测试任务。请先在主机接入 Windows 节点或开启 Colab 并完成 Blender 准备。",
     )
     with client.request("GET", "/v1/sample.blend") as response:
         size = response.length
@@ -331,7 +334,7 @@ def main(argv=None):
     run.add_argument("source", type=Path, help="已打包的 .blend 场景，兼容 MP4、MOV 转码")
     for p in (run, commands["sample"]):
         p.add_argument("dest", type=Path, help="新的输出文件路径，Blender 使用 .png")
-        p.add_argument("--gpu", choices=["auto", "L4", "T4", "G4", "A100", "H100"], default="auto")
+        p.add_argument("--gpu", choices=["auto", "LOCAL", "L4", "T4", "G4", "A100", "H100"], default="auto")
     commands["sample"].set_defaults(
         engine="cycles",
         frame=1,

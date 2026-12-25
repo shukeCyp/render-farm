@@ -88,7 +88,10 @@ class Queue:
         token = "rf_" + secrets.token_urlsafe(32)
         with self.db() as db:
             old = db.execute("SELECT role,hash FROM keys WHERE name=?", (name,)).fetchone()
-            if old and (not rotate or old["role"] != role):
+            reusable_worker = (
+                old and role == "worker" and old["role"] == "worker" and old["hash"] == "revoked-" + name
+            )
+            if old and not reusable_worker and (not rotate or old["role"] != role):
                 raise ValueError("名称已使用。相同身份换密钥请加 --rotate，其他身份请使用新名称。")
             db.execute("INSERT OR REPLACE INTO keys VALUES(?,?,?)", (name, role, digest(token)))
             if out is not None:
@@ -100,8 +103,12 @@ class Queue:
                     os.fsync(f.fileno())
         return token
 
-    def revoke(self, name):
+    def revoke(self, name, *, role=None):
         with self.db() as db:
+            if role is not None:
+                row = db.execute("SELECT role FROM keys WHERE name=?", (name,)).fetchone()
+                if not row or row["role"] != role:
+                    raise ValueError("未找到此节点名称。" if role == "worker" else "未找到此名称。")
             if not db.execute("UPDATE keys SET hash='revoked-'||name WHERE name=?", (name,)).rowcount:
                 raise ValueError("未找到此名称。")
             db.execute("DELETE FROM nodes WHERE name=?", (name,))

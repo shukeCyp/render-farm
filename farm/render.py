@@ -232,12 +232,30 @@ def _verify_gpu(gpu: str, work: Path) -> None:
         ).splitlines()
         if line.strip()
     ]
+    raw_idx = os.environ.get("FARM_GPU_INDEX", "").strip()
+    if raw_idx:
+        if not raw_idx.isdecimal():
+            raise RuntimeError(f"无效的 GPU 索引：{raw_idx}")
+        idx = int(raw_idx)
+    else:
+        idx = 0
+    if idx >= len(names):
+        if gpu == LOCAL_GPU:
+            raise RuntimeError(
+                f"未检测到索引为 {idx} 的本机 NVIDIA GPU，请检查驱动与 nvidia-smi"
+                if raw_idx
+                else "未检测到可用的本机 NVIDIA GPU，请检查驱动与 nvidia-smi"
+            )
+        raise RuntimeError(f"未检测到索引为 {idx} 的 {gpu} 显卡，请检查设备编号")
+    selected = names[idx]
     if gpu == LOCAL_GPU:
-        if not names or any(bad in names[0].lower() for bad in ("no devices", "failed")):
+        if any(bad in selected.lower() for bad in ("no devices", "failed")):
             raise RuntimeError("未检测到可用的本机 NVIDIA GPU，请检查驱动与 nvidia-smi")
         return
-    if not names or not re.search(G4_PATTERN if gpu == "G4" else rf"\b{gpu}\b", names[0], re.IGNORECASE):
-        raise RuntimeError(f"首张可见显卡与所选的 {gpu} 不匹配，请为每个节点单独指定一张 GPU")
+    if not re.search(G4_PATTERN if gpu == "G4" else rf"\b{gpu}\b", selected, re.IGNORECASE):
+        raise RuntimeError(
+            f"显卡不匹配：所选设备与 {gpu} 不符（检测到 {selected}），请为每个节点单独指定一张 GPU"
+        )
 
 
 def _ffmpeg(gpu: str, src: Path | None, out: Path, height: int) -> list[str]:
@@ -324,7 +342,12 @@ if engine == "cycles":
         if not devices:
             raise RuntimeError("No NVIDIA OptiX/CUDA GPU available in Blender Cycles")
         idx = int(os.environ.get("FARM_GPU_INDEX", "0"))
-        chosen = devices[0] if len(devices) == 1 else devices[idx if 0 <= idx < len(devices) else 0]
+        if len(devices) == 1:
+            chosen = devices[0]
+        elif 0 <= idx < len(devices):
+            chosen = devices[idx]
+        else:
+            raise RuntimeError(f"Requested NVIDIA GPU index {idx} out of range ({len(devices)} found)")
         for d in prefs.devices:
             d.use = (d == chosen)
         if not prefs.has_active_device() or any(d.use and d.type == "CPU" for d in prefs.devices):

@@ -168,12 +168,28 @@ def heartbeat(client, base, headers):
         thread.join(timeout=10)
 
 
+def _iter_file(handle, chunk_size: int = 1024 * 1024):
+    while chunk := handle.read(chunk_size):
+        yield chunk
+
+
 def process(client, args, job):
-    validate(job["kind"], job["options"], args.gpu)
-    if not re.fullmatch("[0-9a-f]{32}", job["id"]) or not 0 < job["input_bytes"] <= GIB:
+    if (
+        not isinstance(job, dict)
+        or not re.fullmatch("[0-9a-f]{32}", str(job.get("id", "")))
+        or not isinstance(job.get("lease"), str)
+        or type(job.get("input_bytes")) is not int
+        or not 0 < job["input_bytes"] <= GIB
+    ):
         raise ValueError("调度器返回了无效的任务")
     base = "/internal/" + job["id"]
     headers = {"X-Lease": job["lease"]}
+    try:
+        validate(job["kind"], job["options"], args.gpu)
+    except ValueError as exc:
+        print("任务参数不受此节点支持：", exc, file=sys.stderr)
+        client.post(base + "/fail", headers=headers, params={"code": "render"}).raise_for_status()
+        return
     started = time.monotonic()
     print(f"开始 {job['id'][:8]} · {job['kind']} · {args.gpu}", flush=True)
     with heartbeat(client, base, headers) as lost, tempfile.TemporaryDirectory() as tmp:
@@ -204,7 +220,7 @@ def process(client, args, job):
                     with dest.open("rb") as f:
                         client.put(
                             base + "/result",
-                            content=f,
+                            content=_iter_file(f),
                             headers={
                                 **headers,
                                 "Content-Type": "application/octet-stream",
@@ -323,8 +339,8 @@ def main():
                 if job:
                     process(client, args, job)
                     continue
-            except httpx.HTTPError as exc:
-                print("调度器连接异常，稍后重试。", type(exc).__name__, file=sys.stderr)
+            except (httpx.HTTPError, ValueError) as exc:
+                print("调度器连接或任务异常，稍后重试。", type(exc).__name__, file=sys.stderr)
                 delay = min(30, delay * 2)
             time.sleep(delay)
 

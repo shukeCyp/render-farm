@@ -99,9 +99,10 @@ def _copy(text):
                 subprocess.run([exe, *argv[1:]], input=text.encode(), check=True, timeout=5)
                 return
         raise ValueError("未找到剪贴板工具（wl-copy / xclip / xsel），请直接从页面选中复制。")
-    import pyperclip
-
-    pyperclip.copy(text)
+    if sys.platform == "win32":
+        subprocess.run(["clip"], input=text.encode("utf-16le"), check=True, timeout=5)
+        return
+    raise ValueError("当前系统不支持自动复制剪贴板，请直接从页面选中复制。")
 
 
 def _operation(method):
@@ -502,7 +503,7 @@ class Desktop:
         with self._ops.reserve(rows, "launch") as plan:
             if self._closing.is_set():
                 raise ValueError("窗口已关闭，未发出申请。")
-            return self._launch(rows, host, port, plan)
+            return self._launch(rows, host, port, plan, prepare=bool(prepare))
 
     def stop_retries(self, alias=None, session=None):
         self._ops.stop(alias, session)
@@ -566,7 +567,7 @@ class Desktop:
             lifetime.validate_bindings(current["bindings"] + [prepared])
             self._bindings = lifetime.append_bindings(self._q.path, current, [prepared])
 
-    def _launch(self, rows, host, port, plan):
+    def _launch(self, rows, host, port, plan, prepare=True):
         with self._ops.mailbox:
             current = self._ensure_server(rows, host, port)
             if not rows:
@@ -621,9 +622,9 @@ class Desktop:
                     self._ops.finish(plan, row)
                     return
                 acquired.add((row["alias"], row["session"], row["gpu"]))
-                self._mark(row, "等待准备 Blender", True)
+                self._mark(row, "等待准备 Blender" if prepare else "准备接入", True)
                 advance(row)
-                tasks[workers.submit(self._attach, row, True)] = row
+                tasks[workers.submit(self._attach, row, prepare)] = row
 
             for alias, items in groups.items():
                 check_rows(alias, items, False)
@@ -866,7 +867,7 @@ class Desktop:
             "name": name,
             "token": token,
             "url": base,
-            "command": f"windows\\启动渲染节点.bat --url {base} --key {token}",
+            "command": f"启动渲染节点.bat --url {base} --key {token}",
         }
 
     def add_worker(self, name):
@@ -894,7 +895,7 @@ class Desktop:
     @_operation
     def remove_worker(self, name):
         clean = str(name or "").strip()
-        self._q.revoke(clean)
+        self._q.revoke(clean, role="worker")
         return f"已移除渲染节点 {clean}。"
 
     @_operation

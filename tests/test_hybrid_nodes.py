@@ -111,6 +111,20 @@ def test_unified_lan_pool_windows_worker_and_colab_share_queue(tmp_path, monkeyp
             == 401
         )
 
+        # A removed worker name can be re-added cleanly without CLI --rotate,
+        # while member keys cannot be revoked through remove_worker.
+        desktop._q.key("member-1", "member")
+        assert not desktop.remove_worker("member-1")["ok"]
+        recreated = desktop.add_worker("win-4090")
+        assert recreated["ok"] and recreated["token"] != rotated["token"]
+        assert recreated["command"].startswith("启动渲染节点.bat --url ")
+        assert (
+            wclient.post(
+                "/internal/claim", headers={"Authorization": "Bearer " + recreated["token"]}, json=claim_body
+            ).status_code
+            == 200
+        )
+
 
 def test_local_nvidia_renderer_and_optix_cuda_selection(monkeypatch, tmp_path):
     renderer.validate("blender", {"engine": "cycles", "samples": 16}, "LOCAL")
@@ -122,6 +136,18 @@ def test_local_nvidia_renderer_and_optix_cuda_selection(monkeypatch, tmp_path):
     monkeypatch.setattr(renderer, "_run", lambda *a, **kw: "No devices were found\n")
     with pytest.raises(RuntimeError, match="NVIDIA"):
         renderer._verify_gpu("LOCAL", tmp_path)
+
+    # Multi-GPU native mode verifies the requested FARM_GPU_INDEX and rejects out-of-range indices.
+    monkeypatch.setattr(renderer, "_run", lambda *a, **kw: "NVIDIA GeForce RTX 3060\nTesla T4\n")
+    monkeypatch.setenv("FARM_GPU_INDEX", "1")
+    renderer._verify_gpu("T4", tmp_path)
+    renderer._verify_gpu("LOCAL", tmp_path)
+    with pytest.raises(RuntimeError, match="显卡不匹配"):
+        renderer._verify_gpu("L4", tmp_path)
+    monkeypatch.setenv("FARM_GPU_INDEX", "2")
+    with pytest.raises(RuntimeError, match="索引为 2"):
+        renderer._verify_gpu("LOCAL", tmp_path)
+    monkeypatch.delenv("FARM_GPU_INDEX", raising=False)
 
     # CLI omits --cycles-device for LOCAL so embedded script can pick OptiX -> CUDA
     cmd = renderer._blender("LOCAL", tmp_path / "a.blend", tmp_path / "out.png", {"engine": "cycles"})
@@ -163,6 +189,61 @@ def test_local_nvidia_renderer_and_optix_cuda_selection(monkeypatch, tmp_path):
     assert prefs.compute_device_type == "CUDA"
     assert cuda_dev.use and not cpu_dev.use
 
+    # Out-of-range FARM_GPU_INDEX on multi-GPU LOCAL fails instead of falling back to GPU 0
+    optix_dev2 = SimpleNamespace(type="OPTIX", name="NVIDIA GeForce RTX 4080", use=False)
+    prefs.devices = [optix_dev, optix_dev2, cpu_dev]
+    monkeypatch.setenv("FARM_GPU_INDEX", "5")
+    with pytest.raises(RuntimeError, match="out of range"):
+        exec(renderer._BLENDER_SCRIPT, {})  # noqa: S102
+    monkeypatch.delenv("FARM_GPU_INDEX", raising=False)
+
+
+def test_worker_binary_chunking_and_invalid_job_options(tmp_path):
+    blob = b"a\nb\nc\nd" * 100
+    f = tmp_path / "out.png"
+    f.write_bytes(blob)
+    with f.open("rb") as handle:
+        chunks = list(worker._iter_file(handle, chunk_size=256))
+    assert b"".join(chunks) == blob
+    assert len(chunks) == 3
+
+    calls = []
+
+    class DummyResp:
+        def raise_for_status(self):
+            return self
+
+    class DummyClient:
+        def post(self, path, **kwargs):
+            calls.append((path, kwargs))
+            return DummyResp()
+
+    args = SimpleNamespace(gpu="CPU")
+    bad_job = {
+        "id": "a" * 32,
+        "lease": "b" * 48,
+        "kind": "blender",
+        "options": {"engine": "eevee"},
+        "input_bytes": 16,
+    }
+    worker.process(DummyClient(), args, bad_job)
+    assert len(calls) == 1
+    assert calls[0][0] == f"/internal/{'a' * 32}/fail"
+    assert calls[0][1]["params"] == {"code": "render"}
+
+
+def test_windows_launcher_rejects_empty_url(tmp_path, monkeypatch):
+    from windows import run_worker
+
+    monkeypatch.setattr(run_worker, "CONFIG_DIR", tmp_path / ".win-node")
+    monkeypatch.setattr(run_worker, "_ensure_httpx", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["run_worker.py"])
+    for bad_url in ("", "http://", "http:"):
+        inputs = iter([bad_url, "rf_dummy_key"])
+        monkeypatch.setattr("builtins.input", lambda _prompt="", it=inputs: next(it))
+        assert run_worker.main() == 1
+        assert not (tmp_path / ".win-node" / "node-gpu0.json").exists()
+
 
 def test_native_worker_command_and_env(tmp_path, monkeypatch):
     args = SimpleNamespace(demo=False, native=True, gpu="LOCAL", device=1, blender=tmp_path / "blender.exe")
@@ -190,12 +271,19 @@ def test_linux_subnet_and_ip_detection():
         assert str(hub.lan_subnet("192.168.50.10")) == "192.168.50.0/23"
 
 
-def test_linux_clipboard_helper():
+def test_clipboard_helpers():
     with (
         patch.object(manager.sys, "platform", "linux"),
-        patch.object(manager.shutil, "which", side_effect=lambda name: "/usr/bin/xclip" if name == "xclip" else None),
+        patch.object(
+            manager.shutil, "which", side_effect=lambda name: "/usr/bin/xclip" if name == "xclip" else None
+        ),
         patch.object(manager.subprocess, "run") as run,
     ):
         manager._copy("hello")
         assert run.call_args.args[0] == ["/usr/bin/xclip", "-selection", "clipboard"]
         assert run.call_args.kwargs["input"] == b"hello"
+
+    with patch.object(manager.sys, "platform", "win32"), patch.object(manager.subprocess, "run") as run:
+        manager._copy("hello")
+        assert run.call_args.args[0] == ["clip"]
+        assert run.call_args.kwargs["input"] == "hello".encode("utf-16le")

@@ -2,19 +2,21 @@
 
 import asyncio
 import hashlib
+import io
 import ipaddress
 import logging
 import os
 import secrets
 import shutil
 import sqlite3
+import zipfile
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Literal
 
 import anyio
 from fastapi import Depends, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from fastapi_offline import FastAPIOffline
@@ -25,6 +27,14 @@ from .render import validate
 from .store import GIB, Queue, show
 
 STATIC = Path(__file__).with_name("static")
+WINDOWS_BUNDLE_FILES = (
+    "farm/__init__.py",
+    "farm/render.py",
+    "farm/worker.py",
+    "windows/run_worker.py",
+    "windows/启动渲染节点.bat",
+    "windows/README-Windows节点.md",
+)
 Card = Literal["CPU", "T4", "L4", "G4", "A100", "H100", "LOCAL"]
 Kind = Literal["blender", "ffmpeg"]
 JobID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -272,6 +282,29 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
     @app.get("/", include_in_schema=False)
     def home():
         return FileResponse(STATIC / "index.html")
+
+    @app.get("/windows", include_in_schema=False)
+    def windows_setup():
+        return FileResponse(STATIC / "windows.html")
+
+    @app.get("/windows/install.ps1", include_in_schema=False, response_class=PlainTextResponse)
+    def windows_install_script(request: Request):
+        scheme = "http" if lan else ("https" if network else request.url.scheme)
+        base = f"{scheme}://{network[0]}:{network[1]}" if network else str(request.base_url).rstrip("/")
+        script = (ROOT / "windows" / "install.ps1").read_text(encoding="utf-8")
+        return "\ufeff" + script.replace("{{BASE}}", base)
+
+    @app.get("/windows/bundle.zip", include_in_schema=False)
+    def windows_bundle():
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for rel in WINDOWS_BUNDLE_FILES:
+                zf.write(ROOT / rel, rel)
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="render-farm-windows-node.zip"'},
+        )
 
     @app.get("/healthz", include_in_schema=False)
     def health():

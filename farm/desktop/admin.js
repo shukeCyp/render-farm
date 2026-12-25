@@ -371,7 +371,9 @@
       $("win-cred-title").textContent = "节点「" + c.name + "」接入凭证（关闭后不再显示）";
       $("win-cred-url").textContent = c.url;
       $("win-cred-token").textContent = c.token;
+      $("win-cred-ps").textContent = c.ps_command || "";
       $("win-cred-cmd").textContent = c.command;
+      $("win-cred-guide").textContent = c.setup_url || c.url + "/windows";
     }
   }
 
@@ -650,7 +652,16 @@
   };
   $("win-copy-url").onclick = () => modal.winCred && perform("copy_text", modal.winCred.url, "主控地址");
   $("win-copy-token").onclick = () => modal.winCred && perform("copy_text", modal.winCred.token, "节点密钥");
+  $("win-copy-ps").onclick = () =>
+    modal.winCred && perform("copy_text", modal.winCred.ps_command, "PowerShell 一键命令");
   $("win-copy-cmd").onclick = () => modal.winCred && perform("copy_text", modal.winCred.command, "启动命令");
+  $("copy-win-guide").onclick = () =>
+    state &&
+    perform(
+      "copy_text",
+      (state.url || "http://" + state.host + ":" + state.port) + "/windows",
+      "Windows 配置网址",
+    );
   $("win-start-lan-btn").onclick = () => attachRows([]);
   $("workers-start-lan").onclick = $("workers-start-lan-inline").onclick = () => attachRows([]);
 
@@ -809,7 +820,7 @@
     $("workers-start-lan").disabled = $("workers-start-lan-inline").disabled = locked() || working();
     $("add-worker-btn").disabled = locked();
     $("worker-server-url").textContent =
-      "主控地址：" + (state.url || "http://" + state.host + ":" + state.port);
+      (state.url || "http://" + state.host + ":" + state.port) + "/windows";
 
     $("workers-body").replaceChildren(
       ...list.map((w) => {

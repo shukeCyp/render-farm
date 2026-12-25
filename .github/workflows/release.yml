@@ -49,6 +49,7 @@ jobs:
           uv run ruff check farm tests docs windows/run_worker.py
           node --check farm/desktop/admin.js
           node --check farm/static/app.js
+          node --check farm/static/windows.js
           uv run pytest tests -q
 
   build-packages:

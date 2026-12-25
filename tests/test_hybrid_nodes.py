@@ -118,12 +118,51 @@ def test_unified_lan_pool_windows_worker_and_colab_share_queue(tmp_path, monkeyp
         recreated = desktop.add_worker("win-4090")
         assert recreated["ok"] and recreated["token"] != rotated["token"]
         assert recreated["command"].startswith("启动渲染节点.bat --url ")
+        assert recreated["setup_url"] == f"{ORIGIN}/windows"
+        assert f"irm '{ORIGIN}/windows/install.ps1' | iex" in recreated["ps_command"]
         assert (
             wclient.post(
                 "/internal/claim", headers={"Authorization": "Bearer " + recreated["token"]}, json=claim_body
             ).status_code
             == 200
         )
+
+
+def test_lan_windows_setup_page_script_and_bundle(tmp_path):
+    import io
+    import zipfile
+
+    with patch.object(hub.sys, "platform", "test"):
+        app = api.create_app(tmp_path, mode="mine", network=NETWORK, lan=True)
+
+    with TestClient(app, base_url=ORIGIN, client=("192.168.19.51", 41000)) as client:
+        page = client.get("/windows")
+        assert page.status_code == 200
+        assert "Windows" in page.text and "/static/windows.js" in page.text
+
+        script = client.get("/windows/install.ps1")
+        assert script.status_code == 200
+        assert ORIGIN in script.text
+        assert "{{BASE}}" not in script.text
+        assert "/windows/bundle.zip" in script.text
+
+        bundle = client.get("/windows/bundle.zip")
+        assert bundle.status_code == 200
+        assert bundle.headers["content-type"] == "application/zip"
+        with zipfile.ZipFile(io.BytesIO(bundle.content)) as zf:
+            names = set(zf.namelist())
+        assert {
+            "farm/__init__.py",
+            "farm/render.py",
+            "farm/worker.py",
+            "windows/run_worker.py",
+            "windows/启动渲染节点.bat",
+        }.issubset(names)
+        assert not any(".state" in n or n.endswith(".key") for n in names)
+
+        # Setup routes must not pollute OpenAPI schema
+        schema = client.get("/openapi.json").json()
+        assert not any(p.startswith("/windows") for p in schema["paths"])
 
 
 def test_local_nvidia_renderer_and_optix_cuda_selection(monkeypatch, tmp_path):

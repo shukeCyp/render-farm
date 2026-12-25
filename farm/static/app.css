@@ -38,7 +38,7 @@ h1 { gap: 11px; font-size: 20px; letter-spacing: .035em }
 h1 .icon { width: 35px; height: 35px; padding: 6px; color: #d5ffda; background: var(--accent); border-radius: 10px }
 .divider { height: 18px; width: 1px; background: var(--line) }
 .subtitle, .small, .quiet, .empty p, .meta { color: var(--muted) }
-.topbar a { margin-left: auto }
+.topbar a:first-of-type { margin-left: auto }
 .quiet:not(:disabled):hover { background: var(--pale) }
 main { padding-block: 28px 56px }
 .banner {

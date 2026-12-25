@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="/static/mark.svg">
+  <title>渲染农场 · Windows 节点配置向导</title>
+  <link rel="stylesheet" href="/static/windows.css">
+  <script defer src="/static/windows.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap topbar">
+      <a class="brand" href="/">
+        <span class="logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
+        </span>
+        <strong>渲染农场</strong>
+      </a>
+      <span class="divider"></span>
+      <span class="subtitle">Windows 渲染节点配置</span>
+      <nav class="top-links">
+        <a href="/">渲染控制台</a>
+        <a href="/docs" target="_blank" rel="noopener noreferrer">API 文档</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div class="hero-main">
+        <div class="pill" id="server-status"><i class="dot"></i><span id="status-text">正在检测主控机…</span></div>
+        <h1>把这台 Windows 电脑接入局域网 Blender 渲染农场</h1>
+        <p>原生调用本机 NVIDIA 显卡（Cycles OptiX 优先，自动回落 CUDA，绝不回落 CPU），免 Docker，与 Colab 云端实例共用同一任务队列。</p>
+        <div class="hero-meta">
+          <span>当前主控地址：<code id="base-url"></code></span>
+          <button type="button" class="ghost sm" id="copy-url">复制地址</button>
+        </div>
+      </div>
+      <div class="hero-actions">
+        <a class="btn-light" href="/windows/install.ps1" download="install-render-node.ps1">下载一键脚本 (.ps1)</a>
+        <a class="btn-outline" href="/windows/bundle.zip" download="render-farm-windows-node.zip">下载节点代码包 (.zip)</a>
+      </div>
+    </section>
+
+    <section class="card highlight">
+      <div class="card-head">
+        <div>
+          <span class="step-tag">推荐 · 最快 1 分钟完成</span>
+          <h2>一键 PowerShell 配置与启动</h2>
+        </div>
+      </div>
+      <p class="muted">先在 Linux / macOS 主控桌面端点击「<strong>＋ 添加 → Windows 节点</strong>」生成节点密钥（以 <code>rf_</code> 开头）。将密钥粘贴到下方（仅在当前浏览器本地拼接命令，不会上传），再复制到 Windows 的 PowerShell 运行即可。</p>
+
+      <div class="form-grid">
+        <label>
+          <span>节点密钥（可选，留空则运行时交互输入）</span>
+          <input id="node-key" type="password" placeholder="粘贴 rf_... 节点密钥" autocomplete="off" spellcheck="false">
+        </label>
+        <label>
+          <span>NVIDIA GPU 索引</span>
+          <select id="gpu-device">
+            <option value="0" selected>0（默认主卡）</option>
+            <option value="1">1（第 2 张卡）</option>
+            <option value="2">2（第 3 张卡）</option>
+            <option value="3">3（第 4 张卡）</option>
+          </select>
+        </label>
+        <label>
+          <span>节点显示名称（可选）</span>
+          <input id="node-label" type="text" maxlength="64" placeholder="留空自动识别主机名与显卡型号" autocomplete="off">
+        </label>
+        <label>
+          <span>自定义 blender.exe 路径（可选）</span>
+          <input id="blender-path" type="text" placeholder="留空自动查找默认安装目录" autocomplete="off" spellcheck="false">
+        </label>
+      </div>
+
+      <div class="cmd-box">
+        <div class="cmd-bar">
+          <span>在 Windows 按 <kbd>Win + X</kbd> 打开 <strong>终端 / PowerShell</strong>，粘贴并回车：</span>
+          <div class="cmd-tools">
+            <label class="inline-check"><input type="checkbox" id="show-key"> 显示密钥</label>
+            <button type="button" class="primary sm" id="copy-ps">复制 PowerShell 命令</button>
+          </div>
+        </div>
+        <pre><code id="ps-command"></code></pre>
+      </div>
+      <p class="small">脚本会自动完成：检测主控机连通性 → 检测 NVIDIA 驱动与 Blender 4.2+ → 从本机局域网下载节点程序到 <code>%USERPROFILE%\render-node</code> → 按需安装轻量 <code>uv</code> → 创建桌面快捷方式并立即上线接单。</p>
+    </section>
+
+    <div class="steps-grid">
+      <article class="card">
+        <span class="step-num">步骤 1</span>
+        <h3>确认 Windows 前置条件</h3>
+        <ul>
+          <li>安装 <strong>Blender 4.2 及以上</strong>（建议 5.2.x，与 Colab 保持一致），默认安装即可自动识别。</li>
+          <li>安装最新 <strong>NVIDIA 显卡驱动</strong>，在终端运行 <code>nvidia-smi</code> 能正常看到显卡型号。</li>
+          <li>确保与主控机处于<strong>同一局域网</strong>，且能打开当前网页。</li>
+        </ul>
+      </article>
+
+      <article class="card">
+        <span class="step-num">步骤 2</span>
+        <h3>在主控端生成节点密钥</h3>
+        <ul>
+          <li>打开 Linux / macOS 主控端的桌面管理窗口。</li>
+          <li>进入 <strong>内网与 Agent</strong> 确认内网接口已启动。</li>
+          <li>点击右上角 <strong>「＋ 添加 → Windows 节点」</strong>，填唯一代号（如 <code>win-4090</code>），生成 <code>rf_</code> 密钥。</li>
+          <li>多显卡机器需要为<strong>每张物理卡单独生成一个代号和密钥</strong>。</li>
+        </ul>
+      </article>
+
+      <article class="card">
+        <span class="step-num">步骤 3</span>
+        <h3>运行脚本或手动解压启动</h3>
+        <ul>
+          <li><strong>方式 A（推荐）</strong>：直接复制上方 PowerShell 命令运行，全自动完成安装与连接。</li>
+          <li><strong>方式 B（离线 / 手动）</strong>：点击右上角下载 <code>render-farm-windows-node.zip</code> 解压，确认已装 Python 3.10+ 或 uv，双击 <code>windows\启动渲染节点.bat</code> 粘贴主控地址和密钥即可。</li>
+          <li><strong>方式 C（免装 Python）</strong>：也可从 GitHub Releases 下载 <code>render-farm-windows-node-exe-*.zip</code>，解压后双击 <code>启动渲染节点.bat</code>。</li>
+        </ul>
+      </article>
+
+      <article class="card">
+        <span class="step-num">步骤 4</span>
+        <h3>日常使用与常见问题</h3>
+        <ul>
+          <li>配置会保存在节点目录的 <code>.win-node\</code>，以后直接双击桌面快捷方式 <strong>启动Blender渲染节点</strong> 或 <code>启动渲染节点.bat</code> 即可自动重连。</li>
+          <li>主控 IP 变化或更换密钥时，在节点目录运行：<code>windows\启动渲染节点.bat --reset</code>。</li>
+          <li>提交渲染任务时，在 <a href="/">渲染控制台</a> 选择「自动匹配 GPU」或「Windows / 本机 NVIDIA」即可派发到此电脑。</li>
+          <li>若一直无法连接，请检查主控机防火墙是否放行当前端口，以及路由器是否开启了 Wi-Fi 客户端隔离。</li>
+        </ul>
+      </article>
+    </div>
+
+    <div id="toast" role="status" hidden></div>
+  </main>
+</body>
+</html>

@@ -247,13 +247,16 @@
 
     <div class="card guide-strip">
       <div class="guide-head">
-        <b>Windows 电脑接入步骤</b>
-        <span class="mono-url" id="worker-server-url"></span>
+        <b>Windows 电脑内网配置向导（打开网址按步骤配置）</b>
+        <div class="ops">
+          <span class="mono-url" id="worker-server-url"></span>
+          <button type="button" class="sm" id="copy-win-guide">复制配置网址</button>
+        </div>
       </div>
       <div class="guide-steps">
-        <span><b>1.</b> Windows 安装 Blender 4.2+（推荐 5.2.x）并确保 NVIDIA 驱动正常。</span>
-        <span><b>2.</b> 从 Releases 下载 <code>render-farm-windows-node-exe-*.zip</code>（免装 Python/Docker）解压，或使用源码包中的 <code>farm</code> 与 <code>windows</code> 目录。</span>
-        <span><b>3.</b> 点击上方「添加 Windows 节点」拿到密钥，双击 <code>启动渲染节点.bat</code> 填入地址与密钥即可自动接单。</span>
+        <span><b>1.</b> 在 Windows 电脑浏览器打开上方 <code>/windows</code> 配置页，或直接复制 PowerShell 一键安装命令运行。</span>
+        <span><b>2.</b> Windows 安装 Blender 4.2+（推荐 5.2.x）并确保 NVIDIA 驱动正常，脚本会自动从局域网拉取节点代码并上线。</span>
+        <span><b>3.</b> 也可从 Releases 下载 <code>render-farm-windows-node-exe-*.zip</code>（免装 Python/Docker）双击 <code>启动渲染节点.bat</code>。</span>
       </div>
     </div>
   </section>
@@ -529,13 +532,20 @@
           </div>
         </div>
         <div class="cred-field">
-          <span class="field-cap">Windows 命令行一键启动（在 exe 解压目录或 windows 目录执行）</span>
+          <span class="field-cap">Windows PowerShell 全自动一键安装并启动（推荐）</span>
           <div class="cred-line">
-            <code id="win-cred-cmd"></code>
-            <button type="button" class="sm primary" id="win-copy-cmd">复制命令</button>
+            <code id="win-cred-ps"></code>
+            <button type="button" class="sm primary" id="win-copy-ps">复制 PowerShell</button>
           </div>
         </div>
-        <p class="plan-note">也可以在 Windows 电脑直接双击 <code>启动渲染节点.bat</code>，按提示粘贴上方地址和密钥，后续双击自动重连。</p>
+        <div class="cred-field">
+          <span class="field-cap">已有节点目录 / exe 包时的命令行启动</span>
+          <div class="cred-line">
+            <code id="win-cred-cmd"></code>
+            <button type="button" class="sm" id="win-copy-cmd">复制命令</button>
+          </div>
+        </div>
+        <p class="plan-note">也可在 Windows 电脑浏览器打开 <code id="win-cred-guide"></code> 查看完整图文配置步骤，或直接双击 <code>启动渲染节点.bat</code> 粘贴地址和密钥。</p>
       </div>
     </div>
 

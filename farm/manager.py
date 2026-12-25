@@ -867,6 +867,8 @@ class Desktop:
             "name": name,
             "token": token,
             "url": base,
+            "setup_url": f"{base}/windows",
+            "ps_command": f"$env:FARM_KEY='{token}'; irm '{base}/windows/install.ps1' | iex",
             "command": f"启动渲染节点.bat --url {base} --key {token}",
         }
 

@@ -25,6 +25,7 @@ jobs:
         run: |
           node --check farm/desktop/admin.js
           node --check farm/static/app.js
+          node --check farm/static/windows.js
 
       - name: Run test suite
         run: uv run pytest tests -q

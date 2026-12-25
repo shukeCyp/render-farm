@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Blender 渲染农场 · Windows 原生 NVIDIA 节点全自动一键安装与上线脚本
 .DESCRIPTION
@@ -96,7 +96,7 @@ function Find-BlenderPath([string]$Explicit) {
         return (Resolve-Path -LiteralPath $Explicit).Path
     }
     $cmd = Get-Command blender -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
+    if ($cmd -and $cmd.Source) { return $cmd.Source }
 
     $roots = @(
         (Join-Path $env:ProgramFiles "Blender Foundation"),
@@ -112,6 +112,27 @@ function Find-BlenderPath([string]$Explicit) {
         return ($found | Sort-Object FullName -Descending | Select-Object -First 1).FullName
     }
     return ""
+}
+
+function Find-RealPython {
+    # Skip Microsoft Store WindowsApps stubs and verify the interpreter actually runs Python 3.10+.
+    $oldPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        foreach ($candidate in @("py", "python")) {
+            $cmd = Get-Command $candidate -ErrorAction SilentlyContinue
+            if (-not $cmd -or -not $cmd.Source) { continue }
+            if ($cmd.Source -like "*\WindowsApps\*") { continue }
+            $verArgs = if ($candidate -eq "py") { @("-3", "-c", "import sys; print(sys.version_info >= (3, 10))") } else { @("-c", "import sys; print(sys.version_info >= (3, 10))") }
+            $out = & $cmd.Source @verArgs 2>$null
+            if ($LASTEXITCODE -eq 0 -and ($out -join "").Trim() -eq "True") {
+                return @{ Name = $candidate; Path = $cmd.Source }
+            }
+        }
+    } finally {
+        $ErrorActionPreference = $oldPref
+    }
+    return $null
 }
 
 function Refresh-UserPath {
@@ -154,16 +175,25 @@ try {
 
     # 3. 检查 NVIDIA 显卡与 Blender
     Write-Step "2/5 检查本机 NVIDIA 显卡与 Blender"
+    $smiExe = ""
     $smiCmd = Get-Command nvidia-smi -ErrorAction SilentlyContinue
-    if (-not $smiCmd) {
+    if ($smiCmd -and $smiCmd.Source) {
+        $smiExe = $smiCmd.Source
+    } else {
         foreach ($p in @("$env:SystemRoot\System32\nvidia-smi.exe", "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe")) {
-            if (Test-Path -LiteralPath $p) { $smiCmd = Get-Item $p; break }
+            if (Test-Path -LiteralPath $p -PathType Leaf) { $smiExe = $p; break }
         }
     }
-    if (-not $smiCmd) {
+    if (-not $smiExe) {
         Fail-Step "未找到 nvidia-smi，请先安装或更新 NVIDIA 显卡驱动。"
     }
-    $gpuList = @(& $smiCmd.FullName --query-gpu=index,name --format=csv,noheader 2>$null)
+    $oldPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $gpuList = @(& $smiExe --query-gpu=index,name --format=csv,noheader 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    } finally {
+        $ErrorActionPreference = $oldPref
+    }
     if ($gpuList.Count -eq 0) {
         Fail-Step "nvidia-smi 未检测到可用 NVIDIA GPU。"
     }
@@ -181,7 +211,13 @@ try {
         }
         $blenderExe = (Resolve-Path -LiteralPath $manualBlender).Path
     }
-    $blenderVer = (& $blenderExe --version 2>$null | Select-Object -First 1)
+    $oldPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $blenderVer = (& $blenderExe --version 2>$null | Select-Object -First 1)
+    } finally {
+        $ErrorActionPreference = $oldPref
+    }
     $script:DetectedBlender = "$blenderVer ($blenderExe)"
     Write-Ok "Blender: $($script:DetectedBlender)"
     if ($blenderVer -match "Blender\s+(\d+)\.(\d+)") {
@@ -211,21 +247,22 @@ try {
     # 5. 检查 uv / Python 运行环境
     Write-Step "4/5 检查 Python / uv 运行环境"
     Refresh-UserPath
-    $hasUv = [bool](Get-Command uv -ErrorAction SilentlyContinue)
-    $hasPy = [bool](Get-Command py -ErrorAction SilentlyContinue) -or [bool](Get-Command python -ErrorAction SilentlyContinue)
-    if ($hasUv) {
-        Write-Ok "已检测到 uv: $((Get-Command uv).Source)"
-    } elseif ($hasPy) {
-        Write-Ok "已检测到 Python，将在首次启动时自动安装轻量依赖 httpx"
+    $uvCmd = Get-Command uv -ErrorAction SilentlyContinue
+    $pyInfo = if (-not $uvCmd) { Find-RealPython } else { $null }
+    if ($uvCmd -and $uvCmd.Source) {
+        Write-Ok "已检测到 uv: $($uvCmd.Source)"
+    } elseif ($pyInfo) {
+        Write-Ok "已检测到 Python: $($pyInfo.Path)（首次启动会自动安装轻量依赖 httpx）"
     } else {
-        Write-Warn "未检测到 uv 或 Python，正在自动安装 uv（轻量免配置）..."
+        Write-Warn "未检测到 uv 或可用的 Python 3.10+，正在自动安装 uv（轻量免配置）..."
         try {
             Invoke-RestMethod "https://astral.sh/uv/install.ps1" | Invoke-Expression
             Refresh-UserPath
-            if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+            $uvCmd = Get-Command uv -ErrorAction SilentlyContinue
+            if (-not $uvCmd -or -not $uvCmd.Source) {
                 throw "安装后未在 PATH 中找到 uv"
             }
-            Write-Ok "uv 安装完成"
+            Write-Ok "uv 安装完成: $($uvCmd.Source)"
         } catch {
             Fail-Step "自动安装 uv 失败：$($_.Exception.Message)" (
                 "请手动安装 Python 3.10+ (https://www.python.org/downloads/) 或 uv (https://docs.astral.sh/uv/) 后重试。"
@@ -292,23 +329,28 @@ try {
     $script:CurrentStep = "启动渲染节点进程"
     Write-Ok "正在启动渲染节点（GPU 索引 $Device），按 Ctrl+C 可随时停止..."
     Push-Location $Dir
+    $oldPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     try {
         $env:PYTHONUTF8 = "1"
-        if (Get-Command uv -ErrorAction SilentlyContinue) {
-            & uv run --no-project --with httpx python windows\run_worker.py @workerArgs
-        } elseif (Get-Command py -ErrorAction SilentlyContinue) {
-            & py -3 windows\run_worker.py @workerArgs
+        if ($uvCmd -and $uvCmd.Source) {
+            & $uvCmd.Source run --no-project --with httpx python windows\run_worker.py @workerArgs
+        } elseif ($pyInfo -and $pyInfo.Name -eq "py") {
+            & $pyInfo.Path -3 windows\run_worker.py @workerArgs
+        } elseif ($pyInfo) {
+            & $pyInfo.Path windows\run_worker.py @workerArgs
         } else {
             & python windows\run_worker.py @workerArgs
         }
         $code = $LASTEXITCODE
-        if ($code -and $code -ne 0) {
-            Fail-Step "渲染节点进程异常退出（退出码 $code）。请检查上方 Blender / CUDA 预检日志。" (
-                "PowerShell: $($PSVersionTable.PSVersion) | Dir: $Dir | Device: $Device"
-            )
-        }
     } finally {
+        $ErrorActionPreference = $oldPref
         Pop-Location
+    }
+    if ($code -and $code -ne 0) {
+        Fail-Step "渲染节点进程异常退出（退出码 $code）。请检查上方 Blender / CUDA 预检日志。" (
+            "PowerShell: $($PSVersionTable.PSVersion) | Dir: $Dir | Device: $Device"
+        )
     }
 } catch {
     if (-not $script:ReportedFailure) {

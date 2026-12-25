@@ -145,7 +145,8 @@ def test_lan_windows_setup_page_script_and_bundle(tmp_path):
         assert not script.text.startswith("\ufeff")
         assert "[CmdletBinding()]" not in script.text
         assert "\nparam(" not in script.text
-        assert ORIGIN in script.text
+        assert f'$Url = "{ORIGIN}"' in script.text
+        assert f'$Url -eq "{ORIGIN}"' not in script.text
         assert "{{BASE}}" not in script.text
         assert "/windows/bundle.zip" in script.text
         assert "/windows/enroll" in script.text

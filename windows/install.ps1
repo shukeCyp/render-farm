@@ -15,7 +15,8 @@ try {
 } catch {}
 
 $Url = "{{BASE}}"
-if ($Url -eq "{{BASE}}" -or [string]::IsNullOrWhiteSpace($Url)) { $Url = $env:FARM_URL }
+if ($env:FARM_URL) { $Url = $env:FARM_URL }
+if ($Url -like "*{{*" -or [string]::IsNullOrWhiteSpace($Url)) { $Url = "" }
 $Key = $env:FARM_KEY
 $NodeName = $env:FARM_NODE_NAME
 $Device = if ($env:FARM_DEVICE) { $env:FARM_DEVICE } else { "0" }

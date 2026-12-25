@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+umask 077
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+project=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+export FARM_ROOT="$project"
+if ! command -v uv >/dev/null 2>&1; then
+    echo '请先安装 uv，见 README.md。' >&2
+    exit 1
+fi
+if [ ! -x "$project/.venv/bin/python" ] || [ "$project/uv.lock" -nt "$project/.venv/.farm-synced" ]; then
+    uv sync --project "$project" --locked
+    touch "$project/.venv/.farm-synced"
+fi
+export PYTHONPATH="$project"
+exec "$project/.venv/bin/python" -P -m farm "$@"

@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="/static/mark.svg">
+  <title>渲染农场 · 渲染控制台</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="stack" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+    <symbol id="video" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 9 5 3-5 3Z"/></symbol>
+    <symbol id="cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7Zm0 20V12m-9-5 9 5 9-5"/></symbol>
+    <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8.5 8.5 0 1 0-.4 5M20 4v6h-6"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6H8m10 0v10"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap topbar">
+      <h1><svg class="icon" aria-hidden="true"><use href="#stack"/></svg>渲染农场</h1>
+      <span class="divider"></span>
+      <span class="subtitle">渲染控制台</span>
+      <a href="/docs" target="_blank" rel="noopener noreferrer">API 文档<svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+      <button id="disconnect" class="quiet" hidden>断开连接</button>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="banner" aria-label="连接与节点">
+      <svg class="rack" viewBox="0 0 405 214" fill="none" aria-hidden="true">
+        <defs>
+          <pattern id="mesh" width="48" height="24" patternUnits="userSpaceOnUse">
+            <path d="M0 12 24 0l24 12-24 12Z" stroke="#9bd3be" stroke-opacity=".18" stroke-width=".8"/>
+          </pattern>
+          <g id="blade" stroke-linejoin="round">
+            <path fill="#1a5149" d="m0 0 84-42 84 42-84 42Z"/>
+            <path fill="#0f3836" d="M0 0v18l84 42V42Z"/>
+            <path fill="#123f3b" d="M84 42v18l84-42V0Z"/>
+            <path stroke-width="3" d="m10 13 7 3.5m5 2.5 7 3.5m67 23 30-15"/>
+          </g>
+        </defs>
+        <path d="M0 0h405v214H0z" fill="url(#mesh)"/>
+        <g stroke="#68bda4" stroke-width="1.35">
+          <use href="#blade" x="133" y="123"/>
+          <use href="#blade" x="133" y="93"/>
+          <use href="#blade" x="133" y="63" stroke="#8cecca"/>
+          <path d="m181 63 36-18 36 18-36 18Z" fill="#bff7ca" stroke="#bff7ca"/>
+          <path d="m193 63 24-12 24 12-24 12Z" fill="#1a5149"/>
+          <path d="M133 63 97 81 49 57 0 81m301 12 48 24 56-28M217 183l-60 30" stroke-dasharray="5 4"/>
+        </g>
+      </svg>
+      <form id="connect" autocomplete="off" hidden>
+        <h2>连接渲染农场</h2>
+        <p>输入主机复制的访问密钥或成员密钥。页面只在内存中保存密钥，刷新后需重新输入。</p>
+        <div class="access">
+          <input id="key" aria-label="成员密钥" type="password" placeholder="输入访问密钥" autocomplete="off" spellcheck="false" required>
+          <button type="submit">连接<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></button>
+        </div>
+        <p id="login-error" role="alert" hidden></p>
+      </form>
+      <div id="pool" hidden>
+        <div class="pool-title"><i class="dot"></i><h2 id="mode"></h2><span id="updated"></span></div>
+        <div class="stats">
+          <div><span id="node-label">在线节点</span><strong id="online"></strong></div>
+          <div><span id="idle-label">空闲节点</span><strong id="idle"></strong></div>
+          <div>全场排队<strong id="queue"></strong></div>
+        </div>
+        <p id="nodes"></p><p id="solo" hidden>仅供本人使用。执行时检查远端资源，取消本地任务后请核对 Colab 会话。</p>
+      </div>
+    </section>
+    <p class="alert" id="connection-error" role="alert" hidden></p>
+    <div class="workspace">
+      <section class="panel compose">
+        <h2>新建任务</h2>
+        <form id="submit-job">
+          <fieldset id="settings">
+            <div class="switch" id="types" role="radiogroup" aria-label="任务类型">
+              <label><input type="radio" name="kind" id="blender" value="blender" checked><span><svg class="icon" aria-hidden="true"><use href="#cube"/></svg>Blender 单帧</span></label>
+              <label><input type="radio" name="kind" id="ffmpeg" value="ffmpeg"><span><svg class="icon" aria-hidden="true"><use href="#video"/></svg>视频转码</span></label>
+            </div>
+            <label class="drop" id="drop">
+              <input type="file" id="file" accept=".blend" aria-label="选择文件">
+              <svg class="icon" aria-hidden="true"><use href="#upload"/></svg>
+              <strong id="file-label">点击选择文件，或拖入此处</strong>
+              <span id="file-hint">已打包的 .blend · 最大 1 GiB</span>
+            </label>
+            <div class="fields">
+              <label>计算设备
+                <select id="gpu">
+                  <option value="auto">自动匹配 GPU</option>
+                  <option value="LOCAL">Windows / 本机 NVIDIA</option>
+                  <option value="L4">NVIDIA L4</option>
+                  <option value="T4">NVIDIA T4</option>
+                  <option value="G4">NVIDIA G4</option>
+                  <option value="A100">NVIDIA A100</option>
+                  <option value="H100">NVIDIA H100</option>
+                  <option value="CPU">CPU</option>
+                </select>
+              </label>
+              <label id="video-options" hidden>高度上限
+                <select id="video-height" disabled>
+                  <option value="0">原始高度</option>
+                  <option value="720">720p</option>
+                  <option value="1080">1080p</option>
+                  <option value="2160">2160p</option>
+                </select>
+              </label>
+            </div>
+            <fieldset id="scene-options">
+              <div class="fields">
+                <label>帧号<input id="frame" type="number" value="1" min="1" max="1048574" step="1" required></label>
+                <label>采样数<input id="samples" type="number" value="32" min="1" max="4096" step="1" required></label>
+              </div>
+              <details id="advanced">
+                <summary>渲染设置 <span id="summary">Cycles</span></summary>
+                <div class="fields">
+                  <label>渲染引擎
+                    <select id="engine">
+                      <option value="cycles">Cycles</option>
+                      <option value="eevee">EEVEE</option>
+                      <option value="workbench">Workbench</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="fields">
+                  <label>宽度（px）<input type="number" id="width" min="16" max="8192" step="1" placeholder="场景宽度" aria-describedby="dimensions"></label>
+                  <label>高度（px）<input type="number" id="height" min="16" max="8192" step="1" placeholder="场景高度" aria-describedby="dimensions"></label>
+                </div>
+                <p class="small" id="dimensions">宽高需同时填写，范围为 16–8192 像素。</p>
+                <div class="fields">
+                  <label>缩放（%）<input type="number" id="scale" min="1" max="200" step="1" placeholder="1–200"></label>
+                  <label>随机种子<input type="number" id="seed" min="0" max="2147483647" step="1" placeholder="场景默认"></label>
+                </div>
+                <div class="fields">
+                  <label>降噪
+                    <select id="denoise">
+                      <option value="">场景默认</option>
+                      <option value="true">开启</option>
+                      <option value="false">关闭</option>
+                    </select>
+                  </label>
+                  <label>透明背景
+                    <select id="transparent">
+                      <option value="">场景默认</option>
+                      <option value="true">开启</option>
+                      <option value="false">关闭</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="fields">
+                  <label>相机名称<input type="text" id="camera" maxlength="128" autocomplete="off" spellcheck="false" placeholder="留空使用场景中的活动相机"></label>
+                </div>
+              </details>
+              <p id="backend" class="warning" hidden>EEVEE 和 Workbench 需要节点支持图形后端。</p>
+            </fieldset>
+            <p class="small" id="hint">Blender · 输出单帧 PNG</p>
+            <p id="availability" class="warning" hidden></p>
+          </fieldset>
+          <p class="alert" id="job-error" role="alert" hidden></p>
+          <progress aria-label="文件上传进度" max="100" id="progress" hidden></progress>
+          <button class="primary" type="submit" id="send" disabled><span id="send-label">提交任务</span><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></button>
+        </form>
+      </section>
+      <section class="panel tasks">
+        <div class="task-heading">
+          <h2>我的任务<span class="count" id="count">0</span></h2>
+          <select id="filter" aria-label="按状态筛选" disabled>
+            <option value="all">全部状态</option>
+            <option value="queued">排队中</option>
+            <option value="running">运行中</option>
+            <option value="succeeded">已完成</option>
+            <option value="failed">失败</option>
+            <option value="cancelled">已取消</option>
+          </select>
+          <button type="button" id="reload" class="quiet" aria-label="刷新任务与节点" title="刷新任务与节点" disabled><svg class="icon" aria-hidden="true"><use href="#refresh"/></svg></button>
+        </div>
+        <p class="alert" id="action-error" role="alert" hidden></p>
+        <p id="feedback" role="status" hidden></p>
+        <div class="empty" id="empty">
+          <svg viewBox="0 0 128 104" fill="none" aria-hidden="true">
+            <g stroke="#aec4bc" stroke-width="1.8" stroke-linejoin="round">
+              <path stroke-dasharray="4 4" d="m8 66 56-28 56 28-56 28Z"/>
+              <path fill="#e9f3ed" d="m14 56 50-25 50 25-50 25Z"/>
+              <path fill="#f4f8f6" d="m14 42 50-25 50 25-50 25Z"/>
+              <path fill="white" d="m14 28 50-25 50 25-50 25Z"/>
+              <path stroke="#61aa93" fill="#98d7bc" d="m48 28 16-8 16 8-16 8Z"/>
+            </g>
+          </svg>
+          <h3 id="empty-title">连接后查看任务</h3>
+          <p id="empty-note">在这里跟踪进度，下载渲染结果。</p>
+        </div>
+        <ul id="jobs" aria-label="任务列表"></ul>
+        <p class="small" id="retention" hidden>显示最近 50 个任务，结果保留 72 小时。</p>
+      </section>
+    </div>
+  </main>
+  <template id="job">
+    <li class="job">
+      <svg class="icon type-icon" aria-hidden="true"><use/></svg>
+      <div class="info">
+        <strong dir="auto"></strong>
+        <div class="meta"></div>
+        <div class="reason" hidden></div>
+      </div>
+      <span class="status"></span>
+      <button class="action" type="button"></button>
+    </li>
+  </template>
+</body>
+</html>

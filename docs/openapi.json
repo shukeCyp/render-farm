@@ -1,0 +1,768 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "渲染农场 · 成员接口",
+    "description": "在 Authorize 中输入成员密钥。先看节点，再上传文件。auto 只分配 L4 或 T4，本机试跑请选择 CPU。可排队等待节点，结果保留 72 小时。时间为 Unix 秒。仅提交有权处理的可信素材。",
+    "version": "1.0"
+  },
+  "paths": {
+    "/v1/pool": {
+      "get": {
+        "tags": [
+          "设备"
+        ],
+        "summary": "查看在线设备和全队等待数",
+        "operationId": "pool_v1_pool_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pool"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/jobs": {
+      "post": {
+        "tags": [
+          "任务"
+        ],
+        "summary": "上传一个任务",
+        "description": "上传已打包的 .blend（最大 1 GiB），渲染单帧 PNG。个人桌面版只接受 Blender 任务。",
+        "operationId": "submit_v1_jobs_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "blender",
+                "ffmpeg"
+              ],
+              "type": "string",
+              "default": "blender",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 140,
+              "description": "带扩展名的文件名，例 scene.blend",
+              "title": "Name"
+            },
+            "description": "带扩展名的文件名，例 scene.blend"
+          },
+          {
+            "name": "gpu",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "auto",
+                "L4",
+                "T4",
+                "CPU"
+              ],
+              "type": "string",
+              "default": "auto",
+              "title": "Gpu"
+            }
+          },
+          {
+            "name": "engine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "cycles",
+                "eevee",
+                "workbench"
+              ],
+              "type": "string",
+              "description": "默认 Cycles CUDA。EEVEE 和 Workbench 还需要后台图形环境",
+              "default": "cycles",
+              "title": "Engine"
+            },
+            "description": "默认 Cycles CUDA。EEVEE 和 Workbench 还需要后台图形环境"
+          },
+          {
+            "name": "width",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 8192,
+                  "minimum": 16
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Blender 宽度，与高度同时提供",
+              "title": "Width"
+            },
+            "description": "Blender 宽度，与高度同时提供"
+          },
+          {
+            "name": "height",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 8192,
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Blender 高度 16–8192，与宽度同时提供。视频可选 0、720、1080、2160",
+              "title": "Height"
+            },
+            "description": "Blender 高度 16–8192，与宽度同时提供。视频可选 0、720、1080、2160"
+          },
+          {
+            "name": "scale",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 200,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "场景分辨率百分比",
+              "title": "Scale"
+            },
+            "description": "场景分辨率百分比"
+          },
+          {
+            "name": "denoise",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cycles 降噪",
+              "title": "Denoise"
+            },
+            "description": "Cycles 降噪"
+          },
+          {
+            "name": "transparent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "透明背景",
+              "title": "Transparent"
+            },
+            "description": "透明背景"
+          },
+          {
+            "name": "seed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cycles 随机种子",
+              "title": "Seed"
+            },
+            "description": "Cycles 随机种子"
+          },
+          {
+            "name": "camera",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "相机对象名称",
+              "title": "Camera"
+            },
+            "description": "相机对象名称"
+          },
+          {
+            "name": "frame",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1048574,
+              "minimum": 1,
+              "description": "Blender 帧号",
+              "default": 1,
+              "title": "Frame"
+            },
+            "description": "Blender 帧号"
+          },
+          {
+            "name": "samples",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 4096,
+              "minimum": 1,
+              "description": "采样数。Workbench 支持 1、5、8、11、16、32",
+              "default": 32,
+              "title": "Samples"
+            },
+            "description": "采样数。Workbench 支持 1、5、8、11、16、32"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "空文件或超过 1 GiB"
+          },
+          "429": {
+            "description": "已有 5 个活跃任务"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "任务"
+        ],
+        "summary": "列出我的最近任务",
+        "operationId": "listing_v1_jobs_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Job"
+                  },
+                  "title": "Response Listing V1 Jobs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "任务"
+        ],
+        "summary": "查看我的任务",
+        "operationId": "detail_v1_jobs__job_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "任务"
+        ],
+        "summary": "取消等待中或执行中的任务",
+        "operationId": "cancel_v1_jobs__job_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/{job_id}/result": {
+      "get": {
+        "tags": [
+          "任务"
+        ],
+        "summary": "下载我的结果",
+        "operationId": "result_v1_jobs__job_id__result_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "PNG 或 MP4 文件",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "结果尚不可用"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "Job": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "blender",
+              "ffmpeg"
+            ],
+            "title": "Kind"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status"
+          },
+          "gpu": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "CPU",
+              "T4",
+              "L4"
+            ],
+            "title": "Gpu"
+          },
+          "assigned_gpu": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "CPU",
+                  "T4",
+                  "L4"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned Gpu"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts"
+          },
+          "created_at": {
+            "type": "number",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "number",
+            "title": "Updated At"
+          },
+          "input_bytes": {
+            "type": "integer",
+            "title": "Input Bytes"
+          },
+          "result_bytes": {
+            "type": "integer",
+            "title": "Result Bytes"
+          },
+          "options": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Options"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "status",
+          "gpu",
+          "assigned_gpu",
+          "attempts",
+          "created_at",
+          "updated_at",
+          "input_bytes",
+          "result_bytes",
+          "options",
+          "error"
+        ],
+        "title": "Job"
+      },
+      "Node": {
+        "properties": {
+          "gpu": {
+            "type": "string",
+            "enum": [
+              "CPU",
+              "T4",
+              "L4"
+            ],
+            "title": "Gpu"
+          },
+          "kinds": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "blender",
+                "ffmpeg"
+              ]
+            },
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 1,
+            "title": "Kinds"
+          },
+          "busy": {
+            "type": "boolean",
+            "title": "Busy"
+          }
+        },
+        "type": "object",
+        "required": [
+          "gpu",
+          "kinds",
+          "busy"
+        ],
+        "title": "Node"
+      },
+      "Pool": {
+        "properties": {
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/Node"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "queue": {
+            "type": "integer",
+            "title": "Queue"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "blender_only": {
+            "type": "boolean",
+            "title": "Blender Only",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "nodes",
+          "queue",
+          "mode"
+        ],
+        "title": "Pool"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "description": "输入此设备的访问密钥，不需要写 Bearer。",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

@@ -1,0 +1,201 @@
+"""Tests for Linux host + Windows native NVIDIA workers + Colab unified LAN render pool."""
+
+import json
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from farm import api, hub, manager, worker
+from farm import render as renderer
+
+NETWORK = ("192.168.19.10", 8765)
+ORIGIN = "http://192.168.19.10:8765"
+SEND = {"Content-Type": "application/octet-stream"}
+
+
+def test_unified_lan_pool_windows_worker_and_colab_share_queue(tmp_path, monkeypatch):
+    monkeypatch.setenv("COLAB_MANAGER_HOME", str(tmp_path))
+    monkeypatch.setattr(manager, "detect", lambda: NETWORK[0])
+    (tmp_path / "accounts.json").write_text(json.dumps({"accounts": {"acc1": {}}}))
+    desktop = manager.Desktop(tmp_path)
+
+    created = desktop.add_worker("win-4090")
+    assert created["ok"]
+    token = created["token"]
+    assert token.startswith("rf_")
+    # Secret token must never leak into state or logs.
+    assert token not in json.dumps(desktop.state())
+
+    with patch.object(hub.sys, "platform", "test"):
+        app = api.create_app(desktop._q.path, mode="mine", network=NETWORK, lan=True)
+
+    # Unauthenticated LAN client cannot touch /internal/*
+    with TestClient(app, base_url=ORIGIN, client=("192.168.19.51", 41000)) as client:
+        assert client.post("/internal/claim").status_code == 403
+        schema = client.get("/openapi.json").json()
+        assert "securitySchemes" not in schema["components"]
+        assert not any(p.startswith("/internal") for p in schema["paths"])
+
+        sample = client.get("/v1/sample.blend").content
+        j_auto1 = client.post("/v1/jobs?name=a.blend&gpu=auto", headers=SEND, content=sample).json()
+        j_auto2 = client.post("/v1/jobs?name=b.blend&gpu=auto", headers=SEND, content=sample).json()
+        j_local = client.post("/v1/jobs?name=win.blend&gpu=LOCAL", headers=SEND, content=sample).json()
+        j_t4 = client.post("/v1/jobs?name=colab.blend&gpu=T4", headers=SEND, content=sample).json()
+
+    # Windows worker from another private subnet authenticates with Bearer key and claims jobs
+    win_headers = {"Authorization": "Bearer " + token}
+    with TestClient(app, base_url=ORIGIN, client=("10.10.0.5", 50000)) as wclient:
+        claim_body = {
+            "gpu": "LOCAL",
+            "kinds": ["blender"],
+            "label": "WIN-PC1 · RTX 4090",
+            "platform": "windows",
+        }
+        # First claim takes auto job #1
+        first = wclient.post("/internal/claim", headers=win_headers, json=claim_body)
+        assert first.status_code == 200
+        job1 = first.json()
+        assert job1["id"] == j_auto1["id"]
+
+        # Desktop state shows live Windows node metadata & running job
+        workers_state = desktop.state()["workers"]
+        assert len(workers_state) == 1
+        assert workers_state[0]["name"] == "win-4090"
+        assert workers_state[0]["online"] and workers_state[0]["busy"]
+        assert workers_state[0]["label"] == "WIN-PC1 · RTX 4090"
+        assert workers_state[0]["job"] == "a.blend"
+
+        # Download source, renew lease, upload PNG result
+        lease_h = win_headers | {"X-Lease": job1["lease"]}
+        assert wclient.get(f"/internal/{job1['id']}/source", headers=lease_h).content == sample
+        assert wclient.post(f"/internal/{job1['id']}/renew", headers=lease_h).status_code == 200
+        done = wclient.put(
+            f"/internal/{job1['id']}/result",
+            headers=lease_h | SEND,
+            content=b"\x89PNG\r\n\x1a\nresult",
+        )
+        assert done.status_code == 200
+
+        # Colab T4 worker pulls from the exact same queue and gets auto job #2
+        colab_job = desktop._q.claim("slot-t4-1", "T4", ["blender"])
+        assert colab_job["id"] == j_auto2["id"]
+        desktop._q.finish("slot-t4-1", colab_job["id"], colab_job["lease"], error="done")
+
+        # Next Windows claim takes the explicit LOCAL job (skips T4-only job)
+        second = wclient.post("/internal/claim", headers=win_headers, json=claim_body).json()
+        assert second["id"] == j_local["id"]
+
+        # Colab T4 worker takes the explicit T4 job
+        t4_job = desktop._q.claim("slot-t4-1", "T4", ["blender"])
+        assert t4_job["id"] == j_t4["id"]
+
+        # Rotate invalidates old token; revoke removes node
+        rotated = desktop.rotate_worker("win-4090")
+        assert rotated["ok"] and rotated["token"] != token
+        assert wclient.post("/internal/claim", headers=win_headers, json=claim_body).status_code == 401
+        assert (
+            wclient.post(
+                "/internal/claim", headers={"Authorization": "Bearer " + rotated["token"]}, json=claim_body
+            ).status_code
+            == 200
+        )
+        assert desktop.remove_worker("win-4090")["ok"]
+        assert desktop.state()["workers"] == []
+        assert (
+            wclient.post(
+                "/internal/claim", headers={"Authorization": "Bearer " + rotated["token"]}, json=claim_body
+            ).status_code
+            == 401
+        )
+
+
+def test_local_nvidia_renderer_and_optix_cuda_selection(monkeypatch, tmp_path):
+    renderer.validate("blender", {"engine": "cycles", "samples": 16}, "LOCAL")
+    renderer.validate("blender", {"engine": "eevee", "samples": 16}, "LOCAL")
+    monkeypatch.setattr(renderer, "_binary", lambda name: name)
+    monkeypatch.setattr(renderer, "_run", lambda *a, **kw: "NVIDIA GeForce RTX 4090\n")
+    renderer._verify_gpu("LOCAL", tmp_path)
+
+    monkeypatch.setattr(renderer, "_run", lambda *a, **kw: "No devices were found\n")
+    with pytest.raises(RuntimeError, match="NVIDIA"):
+        renderer._verify_gpu("LOCAL", tmp_path)
+
+    # CLI omits --cycles-device for LOCAL so embedded script can pick OptiX -> CUDA
+    cmd = renderer._blender("LOCAL", tmp_path / "a.blend", tmp_path / "out.png", {"engine": "cycles"})
+    assert "--cycles-device" not in cmd
+
+    # Verify OptiX priority and CUDA fallback inside _BLENDER_SCRIPT
+    scene = SimpleNamespace(
+        render=SimpleNamespace(),
+        frame_set=lambda n: None,
+        eevee=SimpleNamespace(),
+        display=SimpleNamespace(),
+        cycles=SimpleNamespace(),
+    )
+    optix_dev = SimpleNamespace(type="OPTIX", name="NVIDIA GeForce RTX 4090", use=False)
+    cuda_dev = SimpleNamespace(type="CUDA", name="NVIDIA GeForce RTX 4090", use=False)
+    cpu_dev = SimpleNamespace(type="CPU", name="CPU", use=True)
+    prefs = SimpleNamespace(
+        compute_device_type="NONE",
+        devices=[optix_dev, cuda_dev, cpu_dev],
+        refresh_devices=lambda: None,
+        has_active_device=lambda: any(d.use for d in prefs.devices),
+    )
+    preferences = SimpleNamespace(addons={"cycles": SimpleNamespace(preferences=prefs)})
+    monkeypatch.setitem(
+        sys.modules, "bpy", SimpleNamespace(context=SimpleNamespace(scene=scene, preferences=preferences))
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["blender", "--", "LOCAL", "", "out.png", json.dumps({"engine": "cycles"}), "normal"]
+    )
+    exec(renderer._BLENDER_SCRIPT, {})  # noqa: S102
+    assert prefs.compute_device_type == "OPTIX"
+    assert optix_dev.use and not cpu_dev.use and scene.cycles.device == "GPU"
+
+    # Non-RTX card without OptiX falls back cleanly to CUDA
+    prefs.devices = [cuda_dev, cpu_dev]
+    cuda_dev.use = False
+    cpu_dev.use = True
+    exec(renderer._BLENDER_SCRIPT, {})  # noqa: S102
+    assert prefs.compute_device_type == "CUDA"
+    assert cuda_dev.use and not cpu_dev.use
+
+
+def test_native_worker_command_and_env(tmp_path, monkeypatch):
+    args = SimpleNamespace(demo=False, native=True, gpu="LOCAL", device=1, blender=tmp_path / "blender.exe")
+    cmd = worker.command(args, "blender", tmp_path, {"options": {"frame": 3}})
+    assert cmd[:4] == [sys.executable, "-P", "-m", "farm.render"]
+    assert "docker" not in cmd
+    assert "--gpu" in cmd and cmd[cmd.index("--gpu") + 1] == "LOCAL"
+    env = worker._worker_env(args)
+    assert env["CUDA_VISIBLE_DEVICES"] == "1"
+    assert env["FARM_GPU_INDEX"] == "1"
+    assert env["BLENDER_BIN"].endswith("blender.exe")
+
+    # PyInstaller frozen exe mode invokes itself with --run-render instead of -m farm.render
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    frozen_cmd = worker.command(args, "blender", tmp_path, {"options": {"frame": 3}})
+    assert frozen_cmd[:2] == [sys.executable, "--run-render"]
+    assert "-m" not in frozen_cmd
+
+
+def test_linux_subnet_and_ip_detection():
+    ip_out = "2: eth0    inet 192.168.50.10/23 brd 192.168.51.255 scope global eth0\n"
+    with patch.object(hub.sys, "platform", "linux"), patch.object(
+        hub.subprocess, "check_output", return_value=ip_out
+    ):
+        assert str(hub.lan_subnet("192.168.50.10")) == "192.168.50.0/23"
+
+
+def test_linux_clipboard_helper():
+    with (
+        patch.object(manager.sys, "platform", "linux"),
+        patch.object(manager.shutil, "which", side_effect=lambda name: "/usr/bin/xclip" if name == "xclip" else None),
+        patch.object(manager.subprocess, "run") as run,
+    ):
+        manager._copy("hello")
+        assert run.call_args.args[0] == ["/usr/bin/xclip", "-selection", "clipboard"]
+        assert run.call_args.kwargs["input"] == b"hello"

@@ -1,0 +1,234 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            VER=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+            TAG="v${VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: ${TAG}"
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint and test
+        run: |
+          uv run ruff check farm tests docs windows/run_worker.py
+          node --check farm/desktop/admin.js
+          node --check farm/static/app.js
+          uv run pytest tests -q
+
+  build-packages:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package Linux/macOS host archive & Windows source bundle
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import shutil
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          dist = Path("dist")
+          dist.mkdir(exist_ok=True)
+
+          # 1. Linux / macOS host distribution (tar.gz)
+          host_root = f"render-farm-{tag}"
+          host_items = [
+              "farm",
+              "docs",
+              "deploy",
+              "windows",
+              "试跑素材",
+              "farmctl",
+              "pyproject.toml",
+              "uv.lock",
+              ".python-version",
+              "Dockerfile",
+              ".dockerignore",
+              "打开管理端-Linux.sh",
+              "打开管理端.command",
+              "早上开机.command",
+              "README.md",
+          ]
+          tar_path = dist / f"render-farm-linux-host-{tag}.tar.gz"
+
+          def skip_cache(info: tarfile.TarInfo):
+              parts = Path(info.name).parts
+              if "__pycache__" in parts or info.name.endswith(".pyc"):
+                  return None
+              return info
+
+          with tarfile.open(tar_path, "w:gz") as tf:
+              for item in host_items:
+                  p = Path(item)
+                  if p.exists():
+                      tf.add(p, arcname=f"{host_root}/{item}", filter=skip_cache)
+
+          # 2. Lightweight Windows worker source bundle (zip, needs Python/uv)
+          src_zip = dist / f"render-farm-windows-node-src-{tag}.zip"
+          src_root = "render-farm-windows-node"
+          src_files = [
+              "farm/__init__.py",
+              "farm/render.py",
+              "farm/worker.py",
+              "windows/run_worker.py",
+              "windows/启动渲染节点.bat",
+              "windows/README-Windows节点.md",
+          ]
+          with zipfile.ZipFile(src_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for rel in src_files:
+                  zf.write(rel, f"{src_root}/{rel}")
+
+          print("Built:", tar_path.name, src_zip.name)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-and-src-packages
+          path: dist/*
+
+  build-windows-exe:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        run: python -m pip install --upgrade pip httpx pyinstaller
+
+      - name: Build standalone render-node.exe
+        run: |
+          pyinstaller --noconfirm --clean --onefile --console --name render-node `
+            --paths . `
+            --hidden-import farm.worker `
+            --hidden-import farm.render `
+            --collect-submodules httpx `
+            --collect-submodules httpcore `
+            --collect-submodules anyio `
+            --collect-submodules certifi `
+            --collect-data certifi `
+            windows/run_worker.py
+
+      - name: Smoke test render-node.exe
+        run: |
+          .\dist\render-node.exe --help
+          .\dist\render-node.exe --run-render --help
+          .\dist\render-node.exe --run-worker --help
+
+      - name: Package Windows standalone exe zip
+        shell: bash
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          python - <<'PY'
+          import os
+          import zipfile
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          out = Path("release")
+          out.mkdir(exist_ok=True)
+          zpath = out / f"render-farm-windows-node-exe-{tag}.zip"
+          root = "render-farm-windows-node-exe"
+          with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              zf.write("dist/render-node.exe", f"{root}/render-node.exe")
+              zf.write("windows/启动渲染节点.bat", f"{root}/启动渲染节点.bat")
+              zf.write("windows/README-Windows节点.md", f"{root}/README-Windows节点.md")
+          print("Built:", zpath.name)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe-package
+          path: release/*.zip
+
+  publish:
+    needs: [verify, build-packages, build-windows-exe]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: artifacts
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          cat > release-notes.md <<EOF
+          ## Blender 渲染农场 ${TAG}
+
+          支持 **Linux / macOS 桌面主控端 + 多台 Windows 原生 NVIDIA 渲染节点 + Colab（T4 / L4 / G4 / A100 / H100）统一算力池**。
+
+          ### 发布包说明
+
+          - **\`render-farm-linux-host-${TAG}.tar.gz\`**：Linux / macOS 主控端完整包（解压后运行 \`./打开管理端-Linux.sh\` 或 \`./farmctl manager\`）。
+          - **\`render-farm-windows-node-exe-${TAG}.zip\`**：Windows 渲染节点独立可执行包（内置 \`render-node.exe\`，**无需安装 Python 或 Docker**，安装 Blender 与 NVIDIA 驱动后解压双击 \`启动渲染节点.bat\` 即可接入）。
+          - **\`render-farm-windows-node-src-${TAG}.zip\`**：Windows 渲染节点轻量脚本包（适合已安装 Python / uv 的机器）。
+          - **\`SHA256SUMS.txt\`**：所有压缩包的 SHA-256 校验值。
+
+          ### 快速接入
+          1. 在 Linux 主控端打开管理窗口 → 启动内网接口 → 点击右上角 **「＋ 添加 → Windows 节点」** 生成节点密钥（也可切换到 **「Colab GPU」** 同时开启 2 台 T4）。
+          2. 在 Windows 电脑解压 \`render-farm-windows-node-exe-${TAG}.zip\`，双击 \`启动渲染节点.bat\` 粘贴主控地址与密钥即可自动用 Cycles OptiX/CUDA 接单。
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" artifacts/* --clobber
+            gh release edit "${TAG}" --notes-file release-notes.md
+          else
+            gh release create "${TAG}" artifacts/* \
+              --title "Blender Render Farm ${TAG}" \
+              --notes-file release-notes.md
+          fi

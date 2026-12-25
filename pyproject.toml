@@ -1,0 +1,30 @@
+[project]
+name = "render-farm"
+version = "0.2.0"
+description = "局域网 Blender 渲染农场：Linux/macOS 主控 + Windows 原生 NVIDIA 节点 + Colab 混合算力池"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+    "fastapi>=0.118,<1",
+    "uvicorn>=0.35,<1",
+    "certifi>=2024.8.30",
+    "httpx>=0.28,<1",
+    "fastapi-offline>=1.7,<2",
+    "cryptography>=45,<52",
+    "pywebview>=5.3,<8",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2,<3",
+    "pytest>=8,<10",
+    "ruff>=0.12,<1",
+]
+
+[tool.ruff]
+line-length = 110
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends"]

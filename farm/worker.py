@@ -1,0 +1,339 @@
+"""Outbound-only worker for Linux Docker and native Windows/Linux NVIDIA machines."""
+
+import argparse
+import contextlib
+import json
+import os
+import re
+import secrets
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+
+from .render import DEVICES, GIB, KINDS, LOCAL_GPU, _binary, detect_nvidia_gpu, validate
+
+IMAGE = "render-node:1"
+JOB_TIMEOUT = 2 * 3600
+
+
+def _is_native(args) -> bool:
+    return bool(getattr(args, "demo", False) or getattr(args, "native", False))
+
+
+def command(args, kind, folder=None, job=None, container=None):
+    probe = folder is None
+    if _is_native(args):
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable, "--run-render"]
+        else:
+            cmd = [sys.executable, "-P", "-m", "farm.render"]
+        work = folder
+    else:
+        cmd = [
+            "docker",
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--memory=12g",
+            "--cpus=4",
+            "--pids-limit=384",
+            "--ulimit",
+            f"fsize={2 * GIB}:{2 * GIB}",
+            "--tmpfs=/tmp:rw,nosuid,nodev,size=1g",
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "-e",
+            "HOME=/tmp",
+            "--log-driver=none",
+        ]
+        if args.gpu != "CPU":
+            cmd.extend(
+                [
+                    "--gpus",
+                    f"device={args.device}",
+                    "-e",
+                    "NVIDIA_DRIVER_CAPABILITIES=compute,utility,video,graphics",
+                ]
+            )
+        if not probe:
+            cmd += ["--name", container, "-v", f"{folder}/in:/data/in:ro", "-v", f"{folder}/out:/data/out:rw"]
+        cmd.append(IMAGE)
+        work = Path("/data")
+    cmd += [kind, "--gpu", args.gpu]
+    if probe:
+        return [*cmd, "--check"]
+    ext = "mp4" if kind == "ffmpeg" else "blend"
+    result = "mp4" if kind == "ffmpeg" else "png"
+    return [
+        *cmd,
+        "--options",
+        json.dumps(job["options"]),
+        str(work / "in" / f"input.{ext}"),
+        str(work / "out" / f"output.{result}"),
+    ]
+
+
+def _worker_env(args) -> dict[str, str]:
+    env = dict(os.environ)
+    if _is_native(args) and args.gpu != "CPU":
+        env["CUDA_VISIBLE_DEVICES"] = str(args.device)
+        env["FARM_GPU_INDEX"] = str(args.device)
+    if getattr(args, "blender", None):
+        env["BLENDER_BIN"] = str(Path(args.blender).expanduser().resolve())
+    return env
+
+
+def _kill_tree(proc, container, use_docker):
+    if proc.poll() is not None:
+        return
+    if use_docker:
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
+            subprocess.run(["docker", "rm", "-f", container], timeout=12, capture_output=True, check=False)
+    if sys.platform == "win32":
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                timeout=12,
+                capture_output=True,
+                check=False,
+            )
+        with contextlib.suppress(OSError):
+            proc.kill()
+    else:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=10)
+
+
+def render_one(args, job, directory, lost):
+    name = "farm-" + secrets.token_hex(12)
+    cmd = command(args, job["kind"], directory, job, name)
+    kwargs = {"stdin": subprocess.DEVNULL, "env": _worker_env(args)}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **kwargs)
+    try:
+        stop = time.monotonic() + JOB_TIMEOUT
+        while proc.poll() is None:
+            if lost.wait(0.5):
+                return "transfer"
+            if time.monotonic() >= stop:
+                return "timeout"
+        return None if proc.returncode == 0 else "render"
+    finally:
+        _kill_tree(proc, name, not _is_native(args))
+
+
+@contextlib.contextmanager
+def heartbeat(client, base, headers):
+    done, lost = threading.Event(), threading.Event()
+
+    def pulse():
+        last = time.monotonic()
+        while not done.wait(12):
+            try:
+                r = client.post(base + "/renew", headers=headers, timeout=8)
+                if r.status_code in {401, 403, 409}:
+                    break
+                r.raise_for_status()
+                last = time.monotonic()
+            except httpx.HTTPError:
+                if time.monotonic() - last > 55:
+                    break
+        if not done.is_set():
+            lost.set()
+
+    thread = threading.Thread(target=pulse, daemon=True)
+    thread.start()
+    try:
+        yield lost
+    finally:
+        done.set()
+        thread.join(timeout=10)
+
+
+def process(client, args, job):
+    validate(job["kind"], job["options"], args.gpu)
+    if not re.fullmatch("[0-9a-f]{32}", job["id"]) or not 0 < job["input_bytes"] <= GIB:
+        raise ValueError("调度器返回了无效的任务")
+    base = "/internal/" + job["id"]
+    headers = {"X-Lease": job["lease"]}
+    started = time.monotonic()
+    print(f"开始 {job['id'][:8]} · {job['kind']} · {args.gpu}", flush=True)
+    with heartbeat(client, base, headers) as lost, tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp).resolve()
+        (folder / "in").mkdir()
+        (folder / "out").mkdir()
+        source = folder / "in" / ("input.mp4" if job["kind"] == "ffmpeg" else "input.blend")
+        dest = folder / "out" / ("output.mp4" if job["kind"] == "ffmpeg" else "output.png")
+        error = "transfer"
+        try:
+            with client.stream("GET", base + "/source", headers=headers) as r, source.open("xb") as f:
+                r.raise_for_status()
+                for chunk in r.iter_bytes(1024**2):
+                    if lost.is_set():
+                        return
+                    if f.tell() + len(chunk) > job["input_bytes"]:
+                        raise ValueError("无效输入长度")
+                    f.write(chunk)
+            if source.stat().st_size != job["input_bytes"]:
+                raise ValueError("输入传输不完整")
+            error = render_one(args, job, folder, lost)
+            if not error and not lost.is_set():
+                if dest.is_symlink() or not dest.is_file() or not dest.stat().st_size:
+                    error = "render"
+                elif dest.stat().st_size > 2 * GIB:
+                    error = "large"
+                else:
+                    with dest.open("rb") as f:
+                        client.put(
+                            base + "/result",
+                            content=f,
+                            headers={
+                                **headers,
+                                "Content-Type": "application/octet-stream",
+                                "Content-Length": str(dest.stat().st_size),
+                            },
+                        ).raise_for_status()
+                    elapsed = time.monotonic() - started
+                    print(f"完成 {job['id'][:8]}（用时 {elapsed:.1f}s）", flush=True)
+                    return
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            error = "transfer"
+            print("任务传输异常", type(exc).__name__, file=sys.stderr)
+        if not lost.is_set():
+            client.post(base + "/fail", headers=headers, params={"code": error}).raise_for_status()
+
+
+def _detect_label(args) -> str:
+    if getattr(args, "label", ""):
+        return args.label.strip()[:96]
+    host = socket.gethostname().split(".")[0][:32]
+    model = ""
+    if _is_native(args) and args.gpu != "CPU":
+        model = detect_nvidia_gpu(args.device)
+    if model:
+        short = re.sub(r"^NVIDIA\s+(GeForce\s+)?", "", model, flags=re.IGNORECASE).strip()
+        return f"{host} · {short}"[:96]
+    return f"{host} · {args.gpu}"[:96]
+
+
+def _platform_tag() -> str:
+    if sys.platform == "win32":
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+def main():
+    parser = argparse.ArgumentParser(description="启动渲染节点，每张物理卡使用一个独立节点密钥")
+    parser.add_argument("--url", required=True)
+    parser.add_argument("--key-file", required=True, type=Path)
+    parser.add_argument("--gpu", choices=DEVICES, default=None)
+    parser.add_argument("--device", type=int, default=0, help="宿主机 GPU 索引")
+    parser.add_argument("--native", action="store_true", help="直接调用本机 Blender/FFmpeg 渲染（免 Docker）")
+    parser.add_argument("--blender", type=Path, help="手动指定 Blender 可执行文件路径")
+    parser.add_argument("--blender-only", action="store_true", help="仅接入 Blender 渲染任务")
+    parser.add_argument("--label", default="", help="管理端显示的节点名称（默认自动识别主机名与显卡型号）")
+    parser.add_argument("--allow-lan-http", action="store_true", help="仅限已加密或可信局域网内使用 HTTP")
+    parser.add_argument("--ca-file", type=Path, help="用于验证调度机证书的内部 CA 文件")
+    parser.add_argument("--demo", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if sys.platform == "win32" and not args.demo:
+        args.native = True
+    if args.gpu is None:
+        args.gpu = LOCAL_GPU if args.native else parser.error("请指定 --gpu 参数")
+    u = urlsplit(args.url)
+    if not u.hostname or u.username or u.password or u.query or u.fragment or u.path not in {"", "/"}:
+        parser.error("请指定不含路径和认证信息的服务根地址")
+    if args.demo:
+        if args.gpu != "CPU" or u.hostname != "127.0.0.1" or u.scheme != "http":
+            parser.error("本机试跑仅接受 127.0.0.1 和 CPU")
+    elif u.scheme != "https" and not (args.allow_lan_http and u.scheme == "http"):
+        parser.error("节点默认要求 HTTPS，在可信局域网内连接时请加 --allow-lan-http")
+    if not args.demo and not args.native and hasattr(os, "getuid") and os.getuid() == 0:
+        parser.error("请使用非 root 专用用户运行 Docker 节点")
+    if args.device < 0:
+        parser.error("设备索引应不小于 0")
+    if sys.platform != "win32" and (args.key_file.stat().st_mode & 0o077):
+        parser.error("请将节点密钥文件权限设为 600")
+    token = args.key_file.read_text(encoding="utf-8").strip()
+    if not token:
+        parser.error("节点密钥文件为空")
+    env = _worker_env(args)
+    if args.native:
+        with contextlib.suppress(RuntimeError):
+            os.environ.update({k: v for k, v in env.items() if k == "BLENDER_BIN"})
+            print("Blender:", _binary("blender"), flush=True)
+    probe_kinds = ("blender",) if args.blender_only else KINDS
+    kinds = []
+    for kind in probe_kinds:
+        try:
+            probe = subprocess.run(
+                command(args, kind), timeout=120, stdin=subprocess.DEVNULL, check=False, env=env
+            )
+            if probe.returncode == 0:
+                kinds.append(kind)
+        except (OSError, subprocess.TimeoutExpired):
+            print(f"{kind} 预检失败", file=sys.stderr)
+    if not kinds:
+        raise SystemExit("节点未上线。请检查 Blender、NVIDIA 驱动、卡型或本机软件。")
+    label = _detect_label(args)
+    platform_tag = _platform_tag()
+    print(f"就绪 · {label} · {args.gpu} · {', '.join(kinds)} -> {args.url}", flush=True)
+    payload = {"gpu": args.gpu, "kinds": kinds, "label": label, "platform": platform_tag}
+    with httpx.Client(
+        base_url=args.url,
+        headers={"Authorization": "Bearer " + token},
+        timeout=60,
+        trust_env=False,
+        verify=ssl.create_default_context(cafile=args.ca_file),
+    ) as client:
+        delay = 2
+        while True:
+            try:
+                if args.demo and client.get("/healthz").raise_for_status().json().get("mode") != "demo":
+                    raise SystemExit("本机试跑禁止连接团队队列")
+                response = client.post("/internal/claim", json=payload)
+                if response.status_code in {401, 403}:
+                    raise SystemExit("节点密钥无效、已撤销或不在允许的内网网段")
+                job = response.raise_for_status().json()
+                delay = 2
+                if job:
+                    process(client, args, job)
+                    continue
+            except httpx.HTTPError as exc:
+                print("调度器连接异常，稍后重试。", type(exc).__name__, file=sys.stderr)
+                delay = min(30, delay * 2)
+            time.sleep(delay)
+
+
+if __name__ == "__main__":
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    if hasattr(signal, "SIGTERM"):
+        with contextlib.suppress(ValueError, OSError):
+            signal.signal(signal.SIGTERM, stop)
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

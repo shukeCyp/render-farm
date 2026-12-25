@@ -1,0 +1,23 @@
+# Example for an authorised Linux node. Use a separate service and key per physical GPU.
+[Unit]
+Description=Team render worker for GPU 0
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+StartLimitIntervalSec=300
+StartLimitBurst=6
+
+[Service]
+Type=simple
+User=render
+WorkingDirectory=/opt/render-farm
+Environment=PATH=/home/render/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/render-farm/farmctl worker --url https://render.example.com:8765 --key-file /home/render/node.key --gpu L4 --device 0
+Restart=on-failure
+RestartSec=15
+KillSignal=SIGTERM
+TimeoutStopSec=45
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

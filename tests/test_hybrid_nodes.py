@@ -530,8 +530,25 @@ def test_whole_shot_sequence_render_validation_and_zip_output(tmp_path, monkeypa
         app = api.create_app(tmp_path / "api", mode="mine", network=NETWORK, lan=True)
     wtoken = app.state.queue.key("win-seq", "worker")
     with TestClient(app, base_url=ORIGIN, client=("192.168.19.51", 41000)) as client:
+        # Single-frame submission is rejected in LAN mode; omitting frame defaults to all_frames=True
+        assert (
+            client.post(
+                "/v1/jobs?name=EP02_S08.blend&gpu=auto&engine=eevee&frame=5",
+                headers=SEND,
+                content=b"BLENDER-SHOT",
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/v1/jobs?name=EP02_S08.blend&gpu=auto&engine=eevee&all_frames=false",
+                headers=SEND,
+                content=b"BLENDER-SHOT",
+            ).status_code
+            == 422
+        )
         job = client.post(
-            "/v1/jobs?name=EP02_S08.blend&gpu=auto&engine=eevee&all_frames=true&samples=24",
+            "/v1/jobs?name=EP02_S08.blend&gpu=auto&engine=eevee&samples=24",
             headers=SEND,
             content=b"BLENDER-SHOT",
         )

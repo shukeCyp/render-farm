@@ -11,7 +11,7 @@
   });
   const fileTypes = {
     ffmpeg: { accept: ".mp4,.mov", hint: "MP4 / MOV · 最大 1 GiB", output: "FFmpeg 转码 · 输出 H.264 MP4" },
-    blender: { accept: ".blend", hint: "已打包的 .blend · 最大 1 GiB", output: "Blender · 单帧输出 PNG，整镜头/帧段连渲输出 ZIP" },
+    blender: { accept: ".blend", hint: "已打包的 .blend · 最大 1 GiB", output: "Blender · 整镜头 / 帧段单进程连渲，输出 PNG 序列 ZIP" },
   };
   const engines = { cycles: "Cycles", eevee: "EEVEE", workbench: "Workbench" };
   let session = null;
@@ -225,11 +225,9 @@
     const engine = $("engine").value;
     const graphics = scene && engine !== "cycles";
     const cpu = $("gpu").value === "CPU";
-    const allFrames = $("frame-mode")?.value === "all";
-    if ($("frame-end")) {
-      $("frame-end").disabled = allFrames;
-      if (allFrames) $("frame-end").value = "";
-    }
+    const allFrames = $("frame-mode")?.value !== "range";
+    if ($("frame-range-fields")) $("frame-range-fields").hidden = allFrames;
+    if ($("frame-end")) $("frame-end").disabled = allFrames;
     $("frame").disabled = allFrames;
     $("gpu").querySelector('[value="CPU"]').disabled = session?.pool?.mode === "mine" || graphics;
     for (const option of $("engine").options) option.disabled = cpu && option.value !== "cycles";
@@ -263,16 +261,18 @@
       params.set("camera", camera);
     }
     params.set("engine", engine);
-    if ($("frame-mode")?.value === "all") {
+    if ($("frame-mode")?.value !== "range") {
       params.set("all_frames", "true");
-    } else if ($("frame-end")?.value !== "") {
+    } else {
       const startF = $("frame").valueAsNumber;
       const endF = $("frame-end").valueAsNumber;
+      if (!Number.isInteger(startF) || !Number.isInteger(endF)) throw new Error("请填写有效的起始帧和结束帧。");
       if (endF < startF) throw new Error("结束帧不能小于起始帧。");
       if (endF - startF + 1 > 5000) throw new Error("单次连渲最多支持 5000 帧。");
+      params.set("frame", String(startF));
       params.set("frame_end", String(endF));
     }
-    for (const id of ["frame", "samples", "width", "height", "scale", "seed", "denoise", "transparent"]) {
+    for (const id of ["samples", "width", "height", "scale", "seed", "denoise", "transparent"]) {
       const field = $(id);
       if (field.disabled || field.value === "") continue;
       params.set(id, field.type === "number" ? String(field.valueAsNumber) : field.value);

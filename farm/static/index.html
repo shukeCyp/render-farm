@@ -79,7 +79,7 @@
         <form id="submit-job">
           <fieldset id="settings">
             <div class="switch" id="types" role="radiogroup" aria-label="任务类型">
-              <label><input type="radio" name="kind" id="blender" value="blender" checked><span><svg class="icon" aria-hidden="true"><use href="#cube"/></svg>Blender 单帧</span></label>
+              <label><input type="radio" name="kind" id="blender" value="blender" checked><span><svg class="icon" aria-hidden="true"><use href="#cube"/></svg>Blender 整镜头连渲</span></label>
               <label><input type="radio" name="kind" id="ffmpeg" value="ffmpeg"><span><svg class="icon" aria-hidden="true"><use href="#video"/></svg>视频转码</span></label>
             </div>
             <label class="drop" id="drop">
@@ -112,17 +112,17 @@
             </div>
             <fieldset id="scene-options">
               <div class="fields">
-                <label>帧号 / 起始帧<input id="frame" type="number" value="1" min="1" max="1048574" step="1" required></label>
-                <label>结束帧（留空单帧）<input id="frame-end" type="number" min="1" max="1048574" step="1" placeholder="连渲时填写"></label>
-              </div>
-              <div class="fields">
-                <label>采样数<input id="samples" type="number" value="32" min="1" max="4096" step="1" required></label>
                 <label>渲染范围
                   <select id="frame-mode">
-                    <option value="single">单帧 / 指定结束帧</option>
-                    <option value="all">整镜头连渲（按场景起止帧打包 ZIP）</option>
+                    <option value="all" selected>整镜头连渲（按场景起止帧打包 ZIP）</option>
+                    <option value="range">指定帧段连渲（起止帧打包 ZIP）</option>
                   </select>
                 </label>
+                <label>采样数<input id="samples" type="number" value="32" min="1" max="4096" step="1" required></label>
+              </div>
+              <div class="fields" id="frame-range-fields" hidden>
+                <label>起始帧<input id="frame" type="number" value="1" min="1" max="1048574" step="1" required></label>
+                <label>结束帧<input id="frame-end" type="number" value="100" min="1" max="1048574" step="1" required></label>
               </div>
               <details id="advanced">
                 <summary>渲染设置 <span id="summary">Cycles</span></summary>
@@ -166,7 +166,7 @@
               </details>
               <p id="backend" class="warning" hidden>EEVEE 和 Workbench 需要节点支持图形后端。</p>
             </fieldset>
-            <p class="small" id="hint">Blender · 输出单帧 PNG</p>
+            <p class="small" id="hint">Blender · 整镜头 / 帧段单进程连渲，输出 PNG 序列 ZIP</p>
             <p id="availability" class="warning" hidden></p>
           </fieldset>
           <p class="alert" id="job-error" role="alert" hidden></p>

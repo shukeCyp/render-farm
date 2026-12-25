@@ -43,15 +43,26 @@ def test_lan_no_credentials_and_no_cloud_management(app, tmp_path, monkeypatch):
         sample = client.get("/v1/sample.blend")
         sample.raise_for_status()
         assert len(sample.content) > 4096
+        # Single-frame submission is disabled in LAN mode (must use default whole-shot or frame..frame_end)
+        assert (
+            client.post(
+                "/v1/jobs",
+                params={"name": "sample.blend", "gpu": "L4", "engine": "cycles", "frame": 3},
+                content=sample.content,
+                headers={**SEND, "Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"},
+            ).status_code
+            == 422
+        )
         response = client.post(
             "/v1/jobs",
-            params={"name": "sample.blend", "gpu": "L4", "engine": "cycles", "frame": 3},
+            params={"name": "sample.blend", "gpu": "L4", "engine": "cycles", "frame": 1, "frame_end": 3},
             content=sample.content,
             headers={**SEND, "Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"},
         )
         assert response.status_code == 202, response.text
         ident = response.json()["id"]
-        assert response.json()["options"]["frame"] == 3
+        assert response.json()["options"]["frame"] == 1
+        assert response.json()["options"]["frame_end"] == 3
         assert (
             client.post("/v1/jobs?name=sample.blend&gpu=CPU", headers=SEND, content=b"data").status_code
             == 422

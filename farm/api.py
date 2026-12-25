@@ -573,22 +573,31 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         transparent: bool | None = Query(None, description="透明背景"),
         seed: int | None = Query(None, ge=0, le=2147483647, description="Cycles 随机种子"),
         camera: str | None = Query(None, min_length=1, max_length=128, description="相机对象名称"),
-        frame: int = Query(1, ge=1, le=1048574, description="Blender 帧号（连渲时为起始帧）"),
+        frame: int = Query(
+            1,
+            ge=1,
+            le=1048574,
+            description="连渲起始帧（需与 frame_end 同时使用；省略则按场景起止帧整镜头连渲）"
+            if lan
+            else "Blender 帧号（连渲时为起始帧）",
+        ),
         frame_end: int | None = Query(
             None,
             ge=1,
             le=1048574,
             description="连渲结束帧；设置后在同进程内连续渲染 frame..frame_end 并打包为 ZIP 返回",
         ),
-        frame_step: int | None = Query(None, ge=1, le=100, description="连渲帧步长（默认 1，仅连渲可用）"),
+        frame_step: int | None = Query(None, ge=1, le=100, description="连渲帧步长（默认 1）"),
         all_frames: bool | None = Query(
             None,
-            description="设为 true 时按场景自带起止帧在单进程内整镜头连渲并打包为 ZIP 返回（与 frame_end 互斥）",
+            description="内网模式默认 true，按场景自带起止帧在单进程内整镜头连渲并打包为 ZIP 返回（与 frame_end 互斥）"
+            if lan
+            else "设为 true 时按场景自带起止帧在单进程内整镜头连渲并打包为 ZIP 返回（与 frame_end 互斥）",
         ),
         samples: int = Query(32, ge=1, le=4096, description="采样数。Workbench 支持 1、5、8、11、16、32"),
         owner=Depends(member),
     ) -> Job:
-        """上传已打包的 .blend（最大 1 GiB），支持单帧 PNG 或整镜头/帧段同进程连渲 ZIP。个人桌面版只接受 Blender 任务。"""
+        """上传已打包的 .blend（最大 1 GiB），单进程整镜头或帧段连渲并打包 ZIP 返回。"""
         fields = {
             "width": width,
             "scale": scale,
@@ -628,10 +637,40 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         else:
             if suffix != ".blend":
                 raise HTTPException(422, "请上传已打包的 .blend 文件")
-            options = {"frame": frame, "samples": samples}
+            options = {"samples": samples}
+            if lan:
+                if all_frames and frame_end is not None:
+                    raise HTTPException(422, "all_frames 与 frame_end 不能同时指定")
+                if all_frames is False:
+                    raise HTTPException(
+                        422,
+                        "已关闭单帧渲染：请直接上传整镜头（默认 all_frames=true），或同时指定 frame 与 frame_end 连渲帧段，结果打包为 .zip 返回",
+                    )
+                if frame_end is not None:
+                    options["frame"] = frame
+                    options["frame_end"] = frame_end
+                elif "frame" in request.query_params and not all_frames:
+                    raise HTTPException(
+                        422,
+                        "已关闭单帧渲染：请直接上传整镜头（默认 all_frames=true），或同时指定 frame 与 frame_end 连渲帧段，结果打包为 .zip 返回",
+                    )
+                else:
+                    options["all_frames"] = True
+            else:
+                options["frame"] = frame
+                if frame_end is not None:
+                    options["frame_end"] = frame_end
+                if all_frames is not None:
+                    options["all_frames"] = all_frames
             if "engine" in request.query_params or network:
                 options["engine"] = engine
-            options.update({k: v for k, v in (fields | {"height": height}).items() if v is not None})
+            options.update(
+                {
+                    k: v
+                    for k, v in (fields | {"height": height}).items()
+                    if k not in {"frame_end", "all_frames"} and v is not None
+                }
+            )
             try:
                 validate("blender", options, "L4" if gpu == "auto" else gpu)
             except ValueError as exc:
@@ -669,7 +708,7 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         response_class=FileResponse,
         responses={
             200: {
-                "description": "单帧 RGBA PNG 或整镜头/帧段 PNG 序列 ZIP" if desktop else "PNG、ZIP 或 MP4 文件",
+                "description": "整镜头 / 帧段 PNG 序列 ZIP" if lan else ("单帧 RGBA PNG 或整镜头 ZIP" if desktop else "PNG、ZIP 或 MP4 文件"),
                 "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
             },
             409: {"description": "结果尚不可用"},

@@ -1,6 +1,7 @@
 @echo off
 setlocal
 chcp 65001 >nul
+set PYTHONUTF8=1
 
 if exist "%~dp0render-node.exe" (
     "%~dp0render-node.exe" %*

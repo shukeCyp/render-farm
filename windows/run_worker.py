@@ -6,6 +6,7 @@ Supports both source execution (Python/uv) and PyInstaller frozen standalone `re
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -16,6 +17,13 @@ from pathlib import Path
 FROZEN = bool(getattr(sys, "frozen", False))
 ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parents[1]
 CONFIG_DIR = ROOT / ".win-node"
+
+
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if stream and hasattr(stream, "reconfigure"):
+            with contextlib.suppress(OSError, ValueError):
+                stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 def _ensure_httpx() -> None:
@@ -42,6 +50,7 @@ def _prompt(label: str, default: str = "") -> str:
 
 
 def main() -> int:
+    _configure_stdio()
     # Internal dispatch when bundled as a single-file PyInstaller executable.
     if len(sys.argv) >= 2 and sys.argv[1] == "--run-render":
         from farm.render import main as render_main

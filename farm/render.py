@@ -7,6 +7,7 @@ networkless sandbox with no credentials and only the job's files mounted.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -475,6 +476,10 @@ def check(kind: str, gpu: str) -> None:
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if stream and hasattr(stream, "reconfigure"):
+            with contextlib.suppress(OSError, ValueError):
+                stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="执行单个受信任务，或检查节点能力")
     parser.add_argument("kind", choices=KINDS)
     parser.add_argument("source", type=Path, nargs="?")

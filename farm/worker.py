@@ -243,6 +243,10 @@ def _platform_tag() -> str:
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if stream and hasattr(stream, "reconfigure"):
+            with contextlib.suppress(OSError, ValueError):
+                stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="启动渲染节点，每张物理卡使用一个独立节点密钥")
     parser.add_argument("--url", required=True)
     parser.add_argument("--key-file", required=True, type=Path)

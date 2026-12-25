@@ -1,19 +1,19 @@
 ﻿<#
 .SYNOPSIS
-    Blender 渲染农场 · Windows 原生 NVIDIA 节点一键安装与启动脚本
+    Blender 渲染农场 · Windows 原生 NVIDIA 节点全自动一键安装与上线脚本
 .DESCRIPTION
     从局域网主控机自动下载节点代码、检测 NVIDIA 显卡与 Blender 4.2+、
-    按需安装 uv（或复用本机 Python）、创建桌面快捷方式并立即连接主控机。
+    按需安装 uv（或复用本机 Python）、向同网段主控机自动注册节点密钥、
+    创建桌面快捷方式并立即上线接单（无需手动复制密钥）。
 .EXAMPLE
-    irm 'http://192.168.1.20:8765/windows/install.ps1' | iex
-.EXAMPLE
-    $env:FARM_KEY='rf_你的密钥'; $env:FARM_DEVICE='0'; irm 'http://192.168.1.20:8765/windows/install.ps1' | iex
+    irm 'http://192.168.10.132:8765/windows/install.ps1' | iex
 #>
 
 [CmdletBinding()]
 param(
     [string]$Url = "{{BASE}}",
     [string]$Key = $env:FARM_KEY,
+    [string]$NodeName = $env:FARM_NODE_NAME,
     [string]$Device = $(if ($env:FARM_DEVICE) { $env:FARM_DEVICE } else { "0" }),
     [string]$Blender = $env:FARM_BLENDER,
     [string]$Label = $env:FARM_LABEL,
@@ -35,6 +35,17 @@ function Write-Ok([string]$Msg) {
 
 function Write-Warn([string]$Msg) {
     Write-Host "  [!]  $Msg" -ForegroundColor Yellow
+}
+
+function Invoke-LanRequest([scriptblock]$Action) {
+    # Bypass system HTTP/VPN proxy for direct LAN requests to the coordinator.
+    $oldProxy = [System.Net.WebRequest]::DefaultWebProxy
+    try {
+        [System.Net.WebRequest]::DefaultWebProxy = [System.Net.GlobalProxySelection]::GetEmptyWebProxy()
+        & $Action
+    } finally {
+        [System.Net.WebRequest]::DefaultWebProxy = $oldProxy
+    }
 }
 
 function Find-BlenderPath([string]$Explicit) {
@@ -71,7 +82,7 @@ function Refresh-UserPath {
 }
 
 Write-Host "==================================================" -ForegroundColor Cyan
-Write-Host "  Blender 渲染农场 · Windows NVIDIA 节点一键配置" -ForegroundColor Cyan
+Write-Host "  Blender 渲染农场 · Windows NVIDIA 节点全自动上线" -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 
 # 1. 解析主控机地址
@@ -79,7 +90,7 @@ if ($Url -eq "{{BASE}}" -or [string]::IsNullOrWhiteSpace($Url)) {
     if ($env:FARM_URL) {
         $Url = $env:FARM_URL
     } else {
-        $Url = Read-Host "请输入 Linux 主控机地址（例如 http://192.168.1.20:8765）"
+        $Url = Read-Host "请输入主控机地址（例如 http://192.168.10.132:8765）"
     }
 }
 $Url = $Url.Trim().TrimEnd("/")
@@ -91,7 +102,7 @@ Write-Ok "主控机地址: $Url"
 # 2. 检查主控机连通性
 Write-Step "1/5 检查局域网主控机连接"
 try {
-    $health = Invoke-RestMethod -Uri "$Url/healthz" -TimeoutSec 8 -ErrorAction Stop
+    $health = Invoke-LanRequest { Invoke-RestMethod -Uri "$Url/healthz" -TimeoutSec 8 -ErrorAction Stop }
     if (-not $health.ok) { throw "主控机返回异常状态" }
     Write-Ok "已连通主控机 ($Url)"
 } catch {
@@ -139,7 +150,9 @@ Write-Step "3/5 从主控机下载渲染节点程序到 $Dir"
 New-Item -ItemType Directory -Path $Dir -Force | Out-Null
 $zipPath = Join-Path $env:TEMP ("render-farm-node-" + [Guid]::NewGuid().ToString("N") + ".zip")
 try {
-    Invoke-WebRequest -Uri "$Url/windows/bundle.zip" -OutFile $zipPath -UseBasicParsing -TimeoutSec 30
+    Invoke-LanRequest {
+        Invoke-WebRequest -Uri "$Url/windows/bundle.zip" -OutFile $zipPath -UseBasicParsing -TimeoutSec 30
+    }
     Expand-Archive -Path $zipPath -DestinationPath $Dir -Force
     Write-Ok "节点文件已解压至 $Dir"
 } finally {
@@ -188,12 +201,29 @@ try {
     Write-Warn "跳过创建桌面快捷方式（可随时双击 $Dir\windows\启动渲染节点.bat 启动）"
 }
 
-# 6. 获取节点密钥并启动
-Write-Step "5/5 连接渲染农场并开始接单"
+# 6. 自动向同网段主控机注册节点密钥并上线
+Write-Step "5/5 自动注册节点并上线接单"
 if ([string]::IsNullOrWhiteSpace($Key)) {
-    Write-Host "  请在 Linux 主控管理端点击「＋ 添加 → Windows 节点」生成节点密钥（以 rf_ 开头）。" -ForegroundColor Gray
-    $Key = Read-Host "请粘贴节点密钥"
+    if ([string]::IsNullOrWhiteSpace($NodeName)) {
+        $safeHost = ($env:COMPUTERNAME -replace '[^A-Za-z0-9_-]', '-').Trim('-')
+        if (-not $safeHost) { $safeHost = "pc" }
+        $NodeName = "win-$safeHost-gpu$Device"
+        if ($NodeName.Length -gt 48) { $NodeName = $NodeName.Substring(0, 48).TrimEnd('-') }
+    }
+    try {
+        $body = (@{ name = $NodeName } | ConvertTo-Json -Compress)
+        $enrolled = Invoke-LanRequest {
+            Invoke-RestMethod -Method Post -Uri "$Url/windows/enroll" -ContentType "application/json" -Body $body -TimeoutSec 10 -ErrorAction Stop
+        }
+        if (-not $enrolled.token) { throw "未返回节点密钥" }
+        $Key = $enrolled.token
+        Write-Ok "已向主控机自动注册节点：$($enrolled.name)（无需手动复制密钥）"
+    } catch {
+        Write-Warn "自动注册未启用或失败（$($_.Exception.Message)），切换为手动输入密钥。"
+        $Key = Read-Host "请粘贴主控管理端生成的节点密钥（rf_...）"
+    }
 }
+
 $Key = $Key.Trim()
 if ([string]::IsNullOrWhiteSpace($Key)) {
     Write-Host "  [错误] 节点密钥不能为空。" -ForegroundColor Red

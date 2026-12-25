@@ -6,6 +6,7 @@ import io
 import ipaddress
 import logging
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -69,6 +70,10 @@ class Claim(BaseModel):
     kinds: list[Kind] = Field(min_length=1, max_length=2)
     label: str = Field(default="", max_length=96)
     platform: Literal["", "windows", "linux", "macos", "colab"] = ""
+
+
+class Enroll(BaseModel):
+    name: str = Field(default="", max_length=64)
 
 
 class Node(BaseModel):
@@ -294,6 +299,31 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         script = (ROOT / "windows" / "install.ps1").read_text(encoding="utf-8")
         return "\ufeff" + script.replace("{{BASE}}", base)
 
+    @app.get("/windows/setup.bat", include_in_schema=False)
+    def windows_setup_bat(request: Request, device: int = Query(0, ge=0, le=15)):
+        scheme = "http" if lan else ("https" if network else request.url.scheme)
+        base = f"{scheme}://{network[0]}:{network[1]}" if network else str(request.base_url).rstrip("/")
+        dev_prefix = f"$env:FARM_DEVICE='{device}'; " if device else ""
+        bat = (
+            "@echo off\r\n"
+            "setlocal\r\n"
+            "title Render Farm Windows Node Setup\r\n"
+            f"echo Connecting to {base} ...\r\n"
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command "
+            f'"{dev_prefix}irm \'{base}/windows/install.ps1\' | iex"\r\n'
+            "if errorlevel 1 pause\r\n"
+        )
+        return Response(
+            content=bat.encode("ascii"),
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": (
+                    'attachment; filename="setup-render-node.bat"; '
+                    "filename*=UTF-8''%E6%8E%A5%E5%85%A5%E6%B8%B2%E6%9F%93%E8%8A%82%E7%82%B9.bat"
+                )
+            },
+        )
+
     @app.get("/windows/bundle.zip", include_in_schema=False)
     def windows_bundle():
         buf = io.BytesIO()
@@ -305,6 +335,19 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
             media_type="application/zip",
             headers={"Content-Disposition": 'attachment; filename="render-farm-windows-node.zip"'},
         )
+
+    if lan:
+
+        @app.post("/windows/enroll", include_in_schema=False)
+        def windows_enroll(req: Enroll | None = None):
+            raw = re.sub(r"[^a-zA-Z0-9_-]+", "-", (req.name if req else "").strip()).strip("-")
+            clean = raw[:48] if raw else "win-" + secrets.token_hex(4)
+            with q.db() as db:
+                row = db.execute("SELECT role FROM keys WHERE name=?", (clean,)).fetchone()
+                if row and row["role"] != "worker":
+                    clean = (clean[:42] + "-node") if len(clean) > 42 else clean + "-node"
+            token = q.key(clean, "worker", rotate=True)
+            return {"name": clean, "token": token, "url": f"http://{network[0]}:{network[1]}"}
 
     @app.get("/healthz", include_in_schema=False)
     def health():

@@ -146,6 +146,48 @@ main { padding-block: 26px 56px }
 .btn-light:hover { background: #e9f6f0 }
 .btn-outline { border: 1px solid #ffffff55; color: #fff; background: #ffffff12 }
 .btn-outline:hover { background: #ffffff24 }
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 11px 20px;
+  border-radius: 10px;
+  font-weight: 600;
+  background: var(--accent);
+  color: #fff;
+  text-decoration: none;
+  transition: transform .12s, background-color .15s;
+}
+.btn-primary:hover { background: var(--accent-dark); text-decoration: none; transform: translateY(-1px) }
+
+.quick-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 14px;
+}
+.quick-box {
+  background: #f8fbf9;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+}
+.quick-box h3 { margin: 0 0 6px; font-size: 15px }
+.quick-cta { margin-top: 14px }
+
+details.advanced {
+  margin-top: 16px;
+  border: 1px dashed #c8dcd5;
+  border-radius: 11px;
+  padding: 10px 14px;
+  background: #fbfdfb;
+}
+details.advanced summary {
+  cursor: pointer;
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--accent-dark);
+}
 
 .card {
   background: #fff;
@@ -257,5 +299,5 @@ main { padding-block: 26px 56px }
   .wrap { width: calc(100% - 28px) }
   .hero { padding: 22px 20px }
   .hero-actions { width: 100% }
-  .form-grid, .steps-grid { grid-template-columns: 1fr }
+  .form-grid, .steps-grid, .quick-split { grid-template-columns: 1fr }
 }

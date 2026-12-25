@@ -36,9 +36,22 @@
   }
 
   function renderCommand() {
+    const hasKey = !!$("node-key").value.trim();
+    $("show-key-wrap").hidden = !hasKey;
     const show = $("show-key").checked;
     $("node-key").type = show ? "text" : "password";
     $("ps-command").textContent = buildCommand(!show);
+
+    const device = $("gpu-device").value;
+    const batUrl = device && device !== "0" ? "/windows/setup.bat?device=" + encodeURIComponent(device) : "/windows/setup.bat";
+    const batName = device && device !== "0" ? "接入渲染节点-GPU" + device + ".bat" : "接入渲染节点.bat";
+    for (const id of ["download-bat", "download-bat-main"]) {
+      const link = $(id);
+      if (link) {
+        link.href = batUrl;
+        link.setAttribute("download", batName);
+      }
+    }
   }
 
   async function copyText(text, label) {
@@ -70,7 +83,7 @@
       if (!data.ok) throw new Error("not ok");
       pill.classList.add("online");
       pill.classList.remove("offline");
-      $("status-text").textContent = "主控机在线 · 可直接接入";
+      $("status-text").textContent = "主控机在线 · 下载脚本双击即可自动上线";
     } catch {
       pill.classList.add("offline");
       pill.classList.remove("online");

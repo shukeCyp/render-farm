@@ -84,6 +84,7 @@ def _version_key(path: Path) -> tuple[int, ...]:
 def _windows_candidates(name: str) -> list[Path]:
     if name == "blender":
         roots = [
+            Path.home() / "render-node" / "blender",
             Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Blender Foundation",
             Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Blender Foundation",
         ]
@@ -91,7 +92,8 @@ def _windows_candidates(name: str) -> list[Path]:
         for root in roots:
             if root.is_dir():
                 found.extend(root.glob("Blender*/blender.exe"))
-        return sorted(found, key=_version_key, reverse=True)
+                found.extend(root.glob("blender*/blender.exe"))
+        return sorted(set(found), key=_version_key, reverse=True)
     if name == "nvidia-smi":
         sysroot = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"))
         prog = Path(os.environ.get("PROGRAMFILES", r"C:\Program Files"))

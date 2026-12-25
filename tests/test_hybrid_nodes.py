@@ -147,6 +147,9 @@ def test_lan_windows_setup_page_script_and_bundle(tmp_path):
         assert "\nparam(" not in script.text
         assert f'$Url = "{ORIGIN}"' in script.text
         assert f'$Url -eq "{ORIGIN}"' not in script.text
+        assert '$BLENDER_VERSION = "5.2.4"' in script.text
+        assert "blender-$BLENDER_VERSION-windows-x64.zip" in script.text
+        assert "bbd78f8931dc940444da4ff2983374930f9f5c092ae0e330588e9760bb9d967c" in script.text
         assert "{{BASE}}" not in script.text
         assert "/windows/bundle.zip" in script.text
         assert "/windows/enroll" in script.text

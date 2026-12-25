@@ -2,10 +2,10 @@
 .SYNOPSIS
     Blender 渲染农场 · Windows 原生 NVIDIA 节点全自动一键安装与上线脚本
 .DESCRIPTION
-    从局域网主控机自动下载节点代码、检测 NVIDIA 显卡与 Blender 4.2+、
-    按需安装 uv（或复用本机 Python）、向同网段主控机自动注册节点密钥、
-    创建桌面快捷方式并立即上线接单；任何步骤失败都会自动上报到主控网页。
-    同时兼容 PowerShell 5.1/7 的 irm | iex 与本地 -File 执行。
+    全自动完成：连通主控机 → 检测 NVIDIA 显卡 → 自动识别本机 Blender 4.2+（未安装或版本过低则
+    自动下载校验官方便携版 Blender 5.2.4，免管理员权限）→ 拉取节点代码 → 自动准备 uv/Python →
+    自动向同网段主控机注册节点密钥 → 创建桌面快捷方式并立即上线接单。
+    任何步骤失败都会自动上报到主控网页；同时兼容 PowerShell 5.1/7 的 irm | iex 与本地执行。
 #>
 
 $ErrorActionPreference = "Stop"
@@ -24,6 +24,16 @@ $Blender = $env:FARM_BLENDER
 $Label = $env:FARM_LABEL
 $Dir = if ($env:FARM_DIR) { $env:FARM_DIR } else { Join-Path $HOME "render-node" }
 $NoStart = ($env:FARM_NO_START -eq "1" -or $env:FARM_NO_START -eq "true")
+
+$BLENDER_VERSION = "5.2.4"
+if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") {
+    $BLENDER_ARCHIVE = "blender-$BLENDER_VERSION-windows-arm64.zip"
+    $BLENDER_SHA256 = "7e5227cbea71e06dd19b1b564640768d4517b097a3115d800c92eccaae39a992"
+} else {
+    $BLENDER_ARCHIVE = "blender-$BLENDER_VERSION-windows-x64.zip"
+    $BLENDER_SHA256 = "bbd78f8931dc940444da4ff2983374930f9f5c092ae0e330588e9760bb9d967c"
+}
+$BLENDER_URL = "https://download.blender.org/release/Blender5.2/$BLENDER_ARCHIVE"
 
 $script:CurrentStep = "初始化"
 $script:DetectedGpu = ""
@@ -91,27 +101,179 @@ function Fail-Step([string]$Message, [string]$Detail = "") {
     throw $Message
 }
 
-function Find-BlenderPath([string]$Explicit) {
-    if ($Explicit -and (Test-Path -LiteralPath $Explicit -PathType Leaf)) {
-        return (Resolve-Path -LiteralPath $Explicit).Path
+function Get-BlenderInfo([string]$ExePath) {
+    if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { return $null }
+    $oldPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $line = (& $ExePath --version 2>$null | Select-Object -First 1)
+    } finally {
+        $ErrorActionPreference = $oldPref
     }
-    $cmd = Get-Command blender -ErrorAction SilentlyContinue
-    if ($cmd -and $cmd.Source) { return $cmd.Source }
+    if (-not $line) { return $null }
+    $major = 0; $minor = 0; $patch = 0
+    if ($line -match "Blender\s+(\d+)\.(\d+)(?:\.(\d+))?") {
+        $major = [int]$Matches[1]
+        $minor = [int]$Matches[2]
+        $patch = if ($Matches[3]) { [int]$Matches[3] } else { 0 }
+    }
+    $ok = ($major -gt 4) -or ($major -eq 4 -and $minor -ge 2)
+    return @{
+        Path    = (Resolve-Path -LiteralPath $ExePath).Path
+        Version = $line.Trim()
+        Score   = ($major * 10000 + $minor * 100 + $patch)
+        Ok      = $ok
+    }
+}
 
-    $roots = @(
-        (Join-Path $env:ProgramFiles "Blender Foundation"),
-        (Join-Path $env:LOCALAPPDATA "Programs\Blender Foundation")
-    )
-    $found = @()
-    foreach ($root in $roots) {
-        if ($root -and (Test-Path -LiteralPath $root -PathType Container)) {
-            $found += Get-ChildItem -Path $root -Filter "blender.exe" -Recurse -Depth 2 -ErrorAction SilentlyContinue
+function Find-ValidBlender([string]$Explicit, [string]$NodeDir) {
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if ($Explicit) { $candidates.Add($Explicit) }
+
+    # 1. Portable Blender previously managed by this script
+    $managedRoot = Join-Path $NodeDir "blender"
+    if (Test-Path -LiteralPath $managedRoot -PathType Container) {
+        foreach ($f in (Get-ChildItem -Path $managedRoot -Filter "blender.exe" -Recurse -Depth 2 -ErrorAction SilentlyContinue)) {
+            $candidates.Add($f.FullName)
         }
     }
-    if ($found.Count -gt 0) {
-        return ($found | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+
+    # 2. PATH
+    $cmd = Get-Command blender -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source) { $candidates.Add($cmd.Source) }
+
+    # 3. Windows Registry (.blend association & Uninstall entries, covers non-C: installs)
+    try {
+        $assoc = (Get-ItemProperty -Path "Registry::HKEY_CLASSES_ROOT\blendfile\shell\open\command" -ErrorAction SilentlyContinue)."(default)"
+        if ($assoc -and $assoc -match '"([^"]+blender\.exe)"') {
+            $candidates.Add($Matches[1])
+        }
+    } catch {}
+    foreach ($regPath in @(
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
+    )) {
+        try {
+            $items = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "*Blender*" }
+            foreach ($item in $items) {
+                if ($item.InstallLocation) {
+                    $p = Join-Path $item.InstallLocation "blender.exe"
+                    if (Test-Path -LiteralPath $p -PathType Leaf) { $candidates.Add($p) }
+                }
+            }
+        } catch {}
     }
-    return ""
+
+    # 4. Standard & secondary drive directories
+    $roots = @(
+        (Join-Path $env:ProgramFiles "Blender Foundation"),
+        (Join-Path $env:LOCALAPPDATA "Programs\Blender Foundation"),
+        "D:\Program Files\Blender Foundation",
+        "D:\Blender Foundation",
+        "E:\Program Files\Blender Foundation",
+        "E:\Blender Foundation"
+    )
+    foreach ($root in $roots) {
+        if ($root -and (Test-Path -LiteralPath $root -PathType Container)) {
+            foreach ($f in (Get-ChildItem -Path $root -Filter "blender.exe" -Recurse -Depth 2 -ErrorAction SilentlyContinue)) {
+                $candidates.Add($f.FullName)
+            }
+        }
+    }
+
+    $seen = @{}
+    $valid = @()
+    $tooOld = @()
+    foreach ($path in $candidates) {
+        if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $resolved = (Resolve-Path -LiteralPath $path).Path
+        $key = $resolved.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $info = Get-BlenderInfo $resolved
+        if ($info) {
+            if ($info.Ok) { $valid += $info } else { $tooOld += $info }
+        }
+    }
+
+    if ($valid.Count -gt 0) {
+        return ($valid | Sort-Object { $_.Score } -Descending | Select-Object -First 1)
+    }
+    if ($tooOld.Count -gt 0) {
+        $oldOne = ($tooOld | Sort-Object { $_.Score } -Descending | Select-Object -First 1)
+        Write-Warn "检测到旧版 $($oldOne.Version)（低于 4.2），将自动下载便携版 Blender $BLENDER_VERSION（不覆盖原有版本）。"
+    }
+    return $null
+}
+
+function Install-PortableBlender([string]$NodeDir) {
+    $blenderRoot = Join-Path $NodeDir "blender"
+    $extractName = $BLENDER_ARCHIVE -replace "\.zip$", ""
+    $targetExe = Join-Path (Join-Path $blenderRoot $extractName) "blender.exe"
+    if (Test-Path -LiteralPath $targetExe -PathType Leaf) {
+        $existing = Get-BlenderInfo $targetExe
+        if ($existing -and $existing.Ok) { return $existing }
+    }
+
+    Write-Warn "未检测到可用的 Blender 4.2+，正在自动下载官方便携版 Blender $BLENDER_VERSION（约 350 MB，免管理员权限）..."
+    Write-Host "  下载地址: $BLENDER_URL" -ForegroundColor Gray
+    New-Item -ItemType Directory -Path $blenderRoot -Force | Out-Null
+    $zipPath = Join-Path $env:TEMP ("blender-" + $BLENDER_VERSION + "-" + [Guid]::NewGuid().ToString("N") + ".zip")
+
+    try {
+        $curlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
+        if ($curlCmd -and $curlCmd.Source) {
+            $oldPref = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                & $curlCmd.Source -fL --retry 3 --progress-bar -o $zipPath $BLENDER_URL
+                $dlCode = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $oldPref
+            }
+            if ($dlCode -ne 0 -or -not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
+                throw "curl 下载 Blender 失败（退出码 $dlCode）"
+            }
+        } else {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $wc = New-Object System.Net.WebClient
+            $wc.DownloadFile($BLENDER_URL, $zipPath)
+        }
+
+        Write-Host "  正在校验 SHA-256..." -ForegroundColor Gray
+        $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($hash -ne $BLENDER_SHA256) {
+            throw "Blender 安装包 SHA-256 校验不匹配（期望 $BLENDER_SHA256，实际 $hash）"
+        }
+        Write-Ok "Blender $BLENDER_VERSION 安装包校验通过"
+
+        Write-Host "  正在解压 Blender $BLENDER_VERSION 到 $blenderRoot ..." -ForegroundColor Gray
+        $tarCmd = Get-Command tar.exe -ErrorAction SilentlyContinue
+        $extractedOk = $false
+        if ($tarCmd -and $tarCmd.Source) {
+            $oldPref = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                & $tarCmd.Source -xf $zipPath -C $blenderRoot
+                if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $targetExe -PathType Leaf)) {
+                    $extractedOk = $true
+                }
+            } finally {
+                $ErrorActionPreference = $oldPref
+            }
+        }
+        if (-not $extractedOk) {
+            Expand-Archive -Path $zipPath -DestinationPath $blenderRoot -Force
+        }
+        $info = Get-BlenderInfo $targetExe
+        if (-not $info -or -not $info.Ok) {
+            throw "解压后未找到可正常执行的 blender.exe（$targetExe）"
+        }
+        Write-Ok "已自动安装便携版 $($info.Version) -> $($info.Path)"
+        return $info
+    } finally {
+        Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Find-RealPython {
@@ -173,8 +335,8 @@ try {
         )
     }
 
-    # 3. 检查 NVIDIA 显卡与 Blender
-    Write-Step "2/5 检查本机 NVIDIA 显卡与 Blender"
+    # 3. 检查 NVIDIA 显卡与自动识别/安装 Blender
+    Write-Step "2/5 检查本机 NVIDIA 显卡与自动配置 Blender"
     $smiExe = ""
     $smiCmd = Get-Command nvidia-smi -ErrorAction SilentlyContinue
     if ($smiCmd -and $smiCmd.Source) {
@@ -202,35 +364,23 @@ try {
         Write-Ok "检测到 GPU: $line"
     }
 
-    $blenderExe = Find-BlenderPath $Blender
-    if (-not $blenderExe) {
-        Write-Warn "未检测到 Blender。请先安装 Blender 4.2+（建议 5.2.x）：https://www.blender.org/download/"
-        $manualBlender = Read-Host "若已安装在自定义目录，请输入 blender.exe 完整路径（留空退出）"
-        if (-not $manualBlender -or -not (Test-Path -LiteralPath $manualBlender -PathType Leaf)) {
-            Fail-Step "未找到 Blender 4.2+ 可执行文件，请先安装 Blender。"
-        }
-        $blenderExe = (Resolve-Path -LiteralPath $manualBlender).Path
-    }
-    $oldPref = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        $blenderVer = (& $blenderExe --version 2>$null | Select-Object -First 1)
-    } finally {
-        $ErrorActionPreference = $oldPref
-    }
-    $script:DetectedBlender = "$blenderVer ($blenderExe)"
-    Write-Ok "Blender: $($script:DetectedBlender)"
-    if ($blenderVer -match "Blender\s+(\d+)\.(\d+)") {
-        $major = [int]$Matches[1]
-        $minor = [int]$Matches[2]
-        if ($major -lt 4 -or ($major -eq 4 -and $minor -lt 2)) {
-            Fail-Step "当前 Blender 版本过低（$blenderVer），节点需要 Blender 4.2 及以上（推荐 5.2.x）。"
+    New-Item -ItemType Directory -Path $Dir -Force | Out-Null
+    $blenderInfo = Find-ValidBlender $Blender $Dir
+    if (-not $blenderInfo) {
+        try {
+            $blenderInfo = Install-PortableBlender $Dir
+        } catch {
+            Fail-Step "自动下载或安装 Blender $BLENDER_VERSION 失败：$($_.Exception.Message)" (
+                "请检查外网连接，或手动安装 Blender 5.2.4 (https://www.blender.org/download/) 后重试。"
+            )
         }
     }
+    $blenderExe = $blenderInfo.Path
+    $script:DetectedBlender = "$($blenderInfo.Version) ($blenderExe)"
+    Write-Ok "Blender 就绪: $($script:DetectedBlender)"
 
     # 4. 下载并解压节点程序
     Write-Step "3/5 从主控机下载渲染节点程序到 $Dir"
-    New-Item -ItemType Directory -Path $Dir -Force | Out-Null
     $zipPath = Join-Path $env:TEMP ("render-farm-node-" + [Guid]::NewGuid().ToString("N") + ".zip")
     try {
         Invoke-LanRequest {
@@ -317,8 +467,8 @@ try {
         Fail-Step "节点密钥不能为空。"
     }
 
-    $workerArgs = @("--url", $Url, "--key", $Key, "--device", $Device)
-    if ($Blender) { $workerArgs += @("--blender", $blenderExe) }
+    # Always pass detected/installed blender.exe so run_worker.py persists it in .win-node/node-gpu*.json
+    $workerArgs = @("--url", $Url, "--key", $Key, "--device", $Device, "--blender", $blenderExe)
     if ($Label) { $workerArgs += @("--label", $Label) }
 
     if ($NoStart) {

@@ -106,7 +106,7 @@
         </div>
       </details>
 
-      <p class="small">脚本会自动执行：检查局域网主控连接 → 检测 NVIDIA 显卡与 Blender 4.2+ → 从主控机下载节点程序到 <code>%USERPROFILE%\render-node</code> → 若无 Python/uv 自动安装轻量 <code>uv</code> → 自动向主控机注册专属节点密钥并创建桌面快捷方式 → 立即上线接单。</p>
+      <p class="small">脚本会自动执行：检查局域网主控连接 → 检测 NVIDIA 显卡 → <strong>自动识别本机 Blender 4.2+（未装或过旧则自动下载校验官方便携版 Blender 5.2.4，免管理员权限）</strong> → 下载节点程序到 <code>%USERPROFILE%\render-node</code> → 自动配置 Python/uv → 自动向主控机注册节点密钥并创建桌面快捷方式 → 立即上线接单。</p>
     </section>
 
     <div class="steps-grid">
@@ -114,9 +114,9 @@
         <span class="step-num">前置条件</span>
         <h3>这台 Windows 需要准备什么</h3>
         <ul>
-          <li>安装 <strong>Blender 4.2 及以上</strong>（建议 5.2.x，与 Colab 保持一致），默认安装即可自动识别。</li>
-          <li>安装正常的 <strong>NVIDIA 显卡驱动</strong>（终端运行 <code>nvidia-smi</code> 能看到显卡型号）。</li>
-          <li>与主控机处于<strong>同一局域网</strong>，不需要装 Docker，也不需要提前装 Python。</li>
+          <li>只需有正常的 <strong>NVIDIA 显卡驱动</strong>（终端运行 <code>nvidia-smi</code> 能看到显卡型号）。</li>
+          <li><strong>Blender、Python / uv、Docker 全部无需手动安装</strong>：脚本会自动扫描本机（含注册表与 D/E 盘）已装的 Blender 4.2+；若未安装或版本过低，会自动下载校验并解压官方便携版 <strong>Blender 5.2.4</strong>（与 Colab 同版本，免管理员权限），并持久化路径供下次双击自动复用。</li>
+          <li>确保与主控机处于<strong>同一局域网</strong>即可。</li>
         </ul>
       </article>
 

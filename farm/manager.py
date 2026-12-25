@@ -503,7 +503,7 @@ class Desktop:
         with self._ops.reserve(rows, "launch") as plan:
             if self._closing.is_set():
                 raise ValueError("窗口已关闭，未发出申请。")
-            return self._launch(rows, host, port, plan, prepare=bool(prepare))
+            return self._launch(rows, host, port, plan, prepare_blender=bool(prepare))
 
     def stop_retries(self, alias=None, session=None):
         self._ops.stop(alias, session)
@@ -567,7 +567,7 @@ class Desktop:
             lifetime.validate_bindings(current["bindings"] + [prepared])
             self._bindings = lifetime.append_bindings(self._q.path, current, [prepared])
 
-    def _launch(self, rows, host, port, plan, prepare=True):
+    def _launch(self, rows, host, port, plan, prepare_blender=True):
         with self._ops.mailbox:
             current = self._ensure_server(rows, host, port)
             if not rows:
@@ -622,9 +622,9 @@ class Desktop:
                     self._ops.finish(plan, row)
                     return
                 acquired.add((row["alias"], row["session"], row["gpu"]))
-                self._mark(row, "等待准备 Blender" if prepare else "准备接入", True)
+                self._mark(row, "等待准备 Blender" if prepare_blender else "准备接入", True)
                 advance(row)
-                tasks[workers.submit(self._attach, row, prepare)] = row
+                tasks[workers.submit(self._attach, row, prepare_blender)] = row
 
             for alias, items in groups.items():
                 check_rows(alias, items, False)

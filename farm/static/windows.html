@@ -40,7 +40,7 @@
       </div>
       <div class="hero-actions">
         <a class="btn-light" id="download-bat" href="/windows/setup.bat" download="接入渲染节点.bat">下载一键接入脚本 (.bat)</a>
-        <a class="btn-outline" href="/windows/install.ps1" download="install-render-node.ps1">下载 PowerShell 脚本 (.ps1)</a>
+        <a class="btn-outline" href="/windows/install.ps1?download=1" download="install-render-node.ps1">下载 PowerShell 脚本 (.ps1)</a>
         <a class="btn-outline" href="/windows/bundle.zip" download="render-farm-windows-node.zip">仅下载节点代码包 (.zip)</a>
       </div>
     </section>
@@ -131,6 +131,54 @@
         </ul>
       </article>
     </div>
+
+    <section class="card feedback-section" id="feedback-section">
+      <div class="card-head">
+        <div>
+          <span class="step-tag warn-tag">故障排查与反馈</span>
+          <h2>脚本执行失败反馈（自动上报 + 手动提交）</h2>
+        </div>
+        <div class="ops-row">
+          <button type="button" class="sm" id="refresh-reports">刷新记录</button>
+          <button type="button" class="sm danger-ghost" id="clear-reports" hidden>清空记录</button>
+        </div>
+      </div>
+      <p class="muted">Windows 上运行 <code>接入渲染节点.bat</code> 或 PowerShell 脚本若出错，会自动把失败步骤与具体报错上报到这里（主控端日志也会同步记录）。如果脚本连不上网或闪退，也可以在下方手动粘贴报错提交。</p>
+
+      <div id="reports-empty" class="empty-reports">暂无脚本失败记录。如果刚刚运行脚本失败，点击「刷新记录」或在下方手动提交报错信息。</div>
+      <ul id="reports-list" class="reports-list"></ul>
+
+      <form id="manual-report-form" class="report-form">
+        <h3>手动提交失败反馈</h3>
+        <div class="form-grid">
+          <label>
+            <span>失败步骤</span>
+            <select id="fb-step">
+              <option value="下载或双击脚本">下载或双击脚本（闪退 / 被拦截）</option>
+              <option value="1/5 检查局域网主控机连接">1/5 连接主控机失败</option>
+              <option value="2/5 检查本机 NVIDIA 显卡与 Blender">2/5 检查 NVIDIA 显卡或 Blender 失败</option>
+              <option value="3/5 下载节点程序">3/5 下载或解压节点代码包失败</option>
+              <option value="4/5 检查 Python / uv 运行环境">4/5 安装或检测 uv / Python 失败</option>
+              <option value="5/5 自动注册节点">5/5 自动注册节点失败</option>
+              <option value="启动渲染节点进程">启动渲染节点 / Blender CUDA 预检失败</option>
+              <option value="其他问题">其他问题</option>
+            </select>
+          </label>
+          <label>
+            <span>Windows 电脑名称（可选）</span>
+            <input id="fb-host" type="text" maxlength="64" placeholder="例如 DESKTOP-4090 或 3号渲染机" autocomplete="off">
+          </label>
+        </div>
+        <label class="full-field">
+          <span>报错内容 / 现象描述（必填）</span>
+          <textarea id="fb-message" rows="3" maxlength="2000" required placeholder="把黑框或 PowerShell 里的红色报错直接粘贴到这里…"></textarea>
+        </label>
+        <div class="form-actions">
+          <span class="small" id="fb-hint">提交后会立刻保存到主控机并显示在上方列表。</span>
+          <button type="submit" class="primary" id="fb-submit">提交失败反馈</button>
+        </div>
+      </form>
+    </section>
 
     <div id="toast" role="status" hidden></div>
   </main>

@@ -4,12 +4,14 @@ import asyncio
 import hashlib
 import io
 import ipaddress
+import json
 import logging
 import os
 import re
 import secrets
 import shutil
 import sqlite3
+import time
 import zipfile
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -74,6 +76,37 @@ class Claim(BaseModel):
 
 class Enroll(BaseModel):
     name: str = Field(default="", max_length=64)
+
+
+class WindowsReport(BaseModel):
+    hostname: str = Field(default="", max_length=64)
+    step: str = Field(default="", max_length=64)
+    status: Literal["failed", "ok"] = "failed"
+    message: str = Field(min_length=1, max_length=2000)
+    detail: str = Field(default="", max_length=4000)
+    device: str = Field(default="0", max_length=16)
+    blender: str = Field(default="", max_length=200)
+    gpu: str = Field(default="", max_length=200)
+    source: Literal["script", "manual"] = "script"
+
+
+def _scrub_tokens(text: str) -> str:
+    return re.sub(r"rf_[A-Za-z0-9_-]{8,}", "rf_***", text or "")
+
+
+def _read_reports(path: Path) -> list[dict]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _write_reports(path: Path, rows: list[dict]) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rows[-50:], ensure_ascii=False), encoding="utf-8")
+    tmp.chmod(0o600)
+    os.replace(tmp, path)
 
 
 class Node(BaseModel):
@@ -293,25 +326,53 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         return FileResponse(STATIC / "windows.html")
 
     @app.get("/windows/install.ps1", include_in_schema=False, response_class=PlainTextResponse)
-    def windows_install_script(request: Request):
+    def windows_install_script(request: Request, download: int = Query(0, ge=0, le=1)):
         scheme = "http" if lan else ("https" if network else request.url.scheme)
         base = f"{scheme}://{network[0]}:{network[1]}" if network else str(request.base_url).rstrip("/")
-        script = (ROOT / "windows" / "install.ps1").read_text(encoding="utf-8")
-        return "\ufeff" + script.replace("{{BASE}}", base)
+        script = (ROOT / "windows" / "install.ps1").read_text(encoding="utf-8-sig").replace("{{BASE}}", base)
+        # Keep BOM only for downloaded .ps1 files (PowerShell 5.1 -File); omit for irm | iex.
+        return ("\ufeff" + script) if download else script
 
     @app.get("/windows/setup.bat", include_in_schema=False)
     def windows_setup_bat(request: Request, device: int = Query(0, ge=0, le=15)):
         scheme = "http" if lan else ("https" if network else request.url.scheme)
         base = f"{scheme}://{network[0]}:{network[1]}" if network else str(request.base_url).rstrip("/")
         dev_prefix = f"$env:FARM_DEVICE='{device}'; " if device else ""
+        ps_cmd = (
+            f"{dev_prefix}"
+            "$p = New-Object System.Net.WebProxy; "
+            "[System.Net.WebRequest]::DefaultWebProxy = $p; "
+            "try { "
+            "$f = Join-Path $env:TEMP 'render-node-install.ps1'; "
+            "$wc = New-Object System.Net.WebClient; "
+            "$wc.Proxy = $p; "
+            "$wc.Encoding = [System.Text.Encoding]::UTF8; "
+            f"$s = $wc.DownloadString('{base}/windows/install.ps1'); "
+            "[System.IO.File]::WriteAllText($f, $s, (New-Object System.Text.UTF8Encoding($true))); "
+            "& $f; exit $LASTEXITCODE "
+            "} catch { "
+            "$msg = $_.Exception.Message; "
+            "Write-Host ('[ERROR] ' + $msg) -ForegroundColor Red; "
+            "try { "
+            "$b = @{hostname=$env:COMPUTERNAME;step='download_script';status='failed';"
+            "message=$msg;detail=($_ | Out-String);source='script'} | ConvertTo-Json -Compress; "
+            f"Invoke-RestMethod -Method Post -Uri '{base}/windows/report' "
+            "-ContentType 'application/json; charset=utf-8' "
+            "-Body ([System.Text.Encoding]::UTF8.GetBytes($b)) -TimeoutSec 5 | Out-Null "
+            "} catch {} "
+            "exit 1 }"
+        )
         bat = (
             "@echo off\r\n"
             "setlocal\r\n"
             "title Render Farm Windows Node Setup\r\n"
             f"echo Connecting to {base} ...\r\n"
-            "powershell -NoProfile -ExecutionPolicy Bypass -Command "
-            f'"{dev_prefix}irm \'{base}/windows/install.ps1\' | iex"\r\n'
-            "if errorlevel 1 pause\r\n"
+            f'powershell -NoProfile -ExecutionPolicy Bypass -Command "{ps_cmd}"\r\n'
+            "if errorlevel 1 (\r\n"
+            "  echo.\r\n"
+            f"  echo Setup failed. You can also view/submit errors at {base}/windows\r\n"
+            "  pause\r\n"
+            ")\r\n"
         )
         return Response(
             content=bat.encode("ascii"),
@@ -337,6 +398,7 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         )
 
     if lan:
+        report_file = q.path / "windows-reports.json"
 
         @app.post("/windows/enroll", include_in_schema=False)
         def windows_enroll(req: Enroll | None = None):
@@ -348,6 +410,36 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
                     clean = (clean[:42] + "-node") if len(clean) > 42 else clean + "-node"
             token = q.key(clean, "worker", rotate=True)
             return {"name": clean, "token": token, "url": f"http://{network[0]}:{network[1]}"}
+
+        @app.post("/windows/report", include_in_schema=False)
+        def windows_report_create(report: WindowsReport, request: Request):
+            entry = {
+                "id": secrets.token_hex(8),
+                "ts": time.time(),
+                "peer": request.client.host if request.client else "",
+                "hostname": _scrub_tokens(report.hostname.strip())[:64],
+                "step": _scrub_tokens(report.step.strip())[:64] or "未知步骤",
+                "status": report.status,
+                "message": _scrub_tokens(report.message.strip())[:2000],
+                "detail": _scrub_tokens(report.detail.strip())[:4000],
+                "device": report.device.strip()[:16],
+                "blender": _scrub_tokens(report.blender.strip())[:200],
+                "gpu": _scrub_tokens(report.gpu.strip())[:200],
+                "source": report.source,
+            }
+            rows = _read_reports(report_file)
+            rows.append(entry)
+            _write_reports(report_file, rows)
+            return {"ok": True, "id": entry["id"], "entry": entry}
+
+        @app.get("/windows/reports", include_in_schema=False)
+        def windows_report_list():
+            return {"reports": list(reversed(_read_reports(report_file)))}
+
+        @app.delete("/windows/reports", include_in_schema=False)
+        def windows_report_clear():
+            _write_reports(report_file, [])
+            return {"ok": True}
 
     @app.get("/healthz", include_in_schema=False)
     def health():

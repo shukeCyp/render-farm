@@ -142,18 +142,48 @@ def test_lan_windows_setup_page_script_and_bundle(tmp_path):
 
         script = client.get("/windows/install.ps1")
         assert script.status_code == 200
+        assert not script.text.startswith("\ufeff")
         assert ORIGIN in script.text
         assert "{{BASE}}" not in script.text
         assert "/windows/bundle.zip" in script.text
         assert "/windows/enroll" in script.text
+        assert "/windows/report" in script.text
+
+        dl_script = client.get("/windows/install.ps1?download=1")
+        assert dl_script.status_code == 200
+        assert dl_script.text.startswith("\ufeff")
 
         bat = client.get("/windows/setup.bat")
         assert bat.status_code == 200
-        assert f"irm '{ORIGIN}/windows/install.ps1' | iex" in bat.text
+        assert f"{ORIGIN}/windows/install.ps1" in bat.text
+        assert "System.Net.WebProxy" in bat.text
+        assert "/windows/report" in bat.text
         assert "\r\n" in bat.text
         bat1 = client.get("/windows/setup.bat?device=1")
         assert bat1.status_code == 200
         assert "$env:FARM_DEVICE='1';" in bat1.text
+
+        # Script and manual failure reports are stored, token-scrubbed, listed, and clearable
+        rep = client.post(
+            "/windows/report",
+            json={
+                "hostname": "WIN-TEST",
+                "step": "2/5 检查 Blender",
+                "status": "failed",
+                "message": "Blender missing near rf_secret_token_12345",
+                "detail": "trace with rf_another_secret_67890",
+                "gpu": "0, NVIDIA RTX 4090",
+                "source": "script",
+            },
+        )
+        assert rep.status_code == 200
+        listed = client.get("/windows/reports").json()["reports"]
+        assert len(listed) == 1
+        assert listed[0]["hostname"] == "WIN-TEST"
+        assert "rf_secret" not in listed[0]["message"] and "rf_***" in listed[0]["message"]
+        assert "rf_another" not in listed[0]["detail"] and "rf_***" in listed[0]["detail"]
+        assert client.delete("/windows/reports").status_code == 200
+        assert client.get("/windows/reports").json()["reports"] == []
 
         # Same-subnet Windows host can auto-enroll without manual key copy
         enrolled = client.post("/windows/enroll", json={"name": "win-STUDIO PC-gpu0"})
@@ -190,14 +220,17 @@ def test_lan_windows_setup_page_script_and_bundle(tmp_path):
         schema = client.get("/openapi.json").json()
         assert not any(p.startswith("/windows") for p in schema["paths"])
 
-    # Off-subnet client cannot auto-enroll
+    # Off-subnet client cannot auto-enroll or post/read failure reports
     with TestClient(app, base_url=ORIGIN, client=("10.10.0.5", 50000)) as outside:
         assert outside.post("/windows/enroll", json={"name": "rogue"}).status_code == 403
+        assert outside.post("/windows/report", json={"message": "err"}).status_code == 403
+        assert outside.get("/windows/reports").status_code == 403
 
-    # Team mode never exposes unauthenticated /windows/enroll
+    # Team mode never exposes unauthenticated /windows/enroll or /windows/report
     team_app = api.create_app(tmp_path / "team", mode="team")
     with TestClient(team_app) as tclient:
         assert tclient.post("/windows/enroll", json={"name": "win-1"}).status_code == 404
+        assert tclient.post("/windows/report", json={"message": "err"}).status_code == 404
 
 
 def test_local_nvidia_renderer_and_optix_cuda_selection(monkeypatch, tmp_path):

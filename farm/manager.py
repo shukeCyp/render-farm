@@ -168,6 +168,7 @@ class Desktop:
         self._log("已加载本机 cm 别名。刷新算力可查询实时余额与会话。")
         self._log("手动开机后自动准备 Blender 并进行 CUDA 试渲。")
         self._last_events = []
+        self._seen_reports = set()
         self._resume()
 
     def _resume(self):
@@ -220,6 +221,19 @@ class Desktop:
                     self._last_events = events
             except (OSError, ValueError, KeyError):
                 pass
+        reports = []
+        with contextlib.suppress(OSError, ValueError):
+            raw_reports = json.loads((self._q.path / "windows-reports.json").read_text(encoding="utf-8"))
+            if isinstance(raw_reports, list):
+                reports = list(reversed(raw_reports))
+                for item in raw_reports:
+                    rid = item.get("id")
+                    if rid and rid not in self._seen_reports:
+                        self._seen_reports.add(rid)
+                        host_tag = item.get("hostname") or item.get("peer") or "Windows"
+                        self._log(
+                            f"Windows 接入失败（{host_tag} · {item.get('step', '')}）：{item.get('message', '')}"
+                        )
         with self._lock:
             accounts = deepcopy(list(self._accounts.values()))
             jobs = self._ops.snapshot()
@@ -235,6 +249,7 @@ class Desktop:
             "refreshing": self._refreshing.locked(),
             "instances": fleet.instances(self._q, accounts, bindings, progress, monitor),
             "workers": self._q.workers(),
+            "windows_reports": reports,
             "host": self._host,
             "port": self._port,
             "running": running,

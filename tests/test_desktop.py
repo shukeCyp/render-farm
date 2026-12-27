@@ -169,3 +169,90 @@ def test_validate_network_rejects_public_and_bad_ports():
         with contextlib.suppress(ValueError):
             hub.validate_network(host, port)
             raise AssertionError(f"should fail for {host}:{port}")
+
+
+def test_desktop_job_list_durations_retry_sample_and_storage_cleanup(tmp_path, monkeypatch):
+    from farm import store
+
+    monkeypatch.setattr(manager, "detect", lambda: "192.168.10.132")
+    desktop = manager.Desktop(tmp_path)
+    q = desktop._q
+
+    # Bring a worker online
+    q.key("win-4060", "worker")
+    q.claim("win-4060", "LOCAL", ["blender"], label="PC1 · RTX 4060", ip="192.168.10.36")
+
+    # Submit built-in sample from master console
+    sample_res = desktop.submit_sample()
+    assert sample_res["ok"]
+    st = desktop.state()
+    assert len(st["jobs"]) == 1
+    job_id = st["jobs"][0]["id"]
+    assert st["jobs"][0]["status"] == "queued"
+
+    # Worker claims it -> shows up in running_jobs, workers[].job, and desktop.state()["jobs"] with timing
+    claimed = q.claim("win-4060", "LOCAL", ["blender"])
+    assert claimed["id"] == job_id
+    pool = q.pool()
+    assert len(pool["running_jobs"]) == 1 and pool["running_jobs"][0]["id"] == job_id
+    st_running = desktop.state()
+    assert st_running["workers"][0]["job"] == "主控试渲-样片.blend"
+    assert st_running["workers"][0]["job_id"] == job_id
+    assert st_running["jobs"][0]["worker"] == "win-4060"
+    assert st_running["jobs"][0]["worker_ip"] == "192.168.10.36"
+    assert st_running["jobs"][0]["started_at"] > 0
+
+    # Cancel from master console, then retry without re-uploading .blend!
+    assert desktop.cancel_job(job_id)["ok"]
+    assert desktop.state()["jobs"][0]["status"] == "cancelled"
+    assert desktop.retry_job(job_id)["ok"]
+    assert desktop.state()["jobs"][0]["status"] == "queued"
+
+    # Claim and complete with result (> 40 KB)
+    claimed2 = q.claim("win-4060", "LOCAL", ["blender"])
+    out = tmp_path / "res.zip"
+    out.write_bytes(b"PK\x03\x04" + b"0" * (40 * 1024))
+    q.finish("win-4060", claimed2["id"], claimed2["lease"], part=out)
+    done_job = desktop.state()["jobs"][0]
+    assert done_job["status"] == "succeeded"
+    assert done_job["finished_at"] >= done_job["started_at"] > 0
+    assert done_job["duration_sec"] >= 0.0
+
+    # Configure auto-cleanup threshold & verify threshold eviction spares running/queued jobs
+    monkeypatch.setattr(store, "GIB", 32 * 1024)
+    monkeypatch.setattr(store, "MAX_STORAGE", 64 * 32 * 1024)
+    # Create a second queued job that must NOT be deleted by auto-cleanup or manual purge
+    q_part = tmp_path / "active.part"
+    q_part.write_bytes(b"A" * 200)
+    active_job = q.submit("local", "active.blend", "blender", "auto", {"all_frames": True}, q_part)
+
+    # Set threshold to 1 unit (32 KB) -> succeeded sample (> 40 KB) is auto-evicted immediately, active job stays!
+    pol_res = desktop.set_storage_policy(auto_cleanup=True, threshold_gib=1)
+    assert pol_res["ok"]
+    remaining_ids = {j["id"] for j in desktop.state()["jobs"]}
+    assert job_id not in remaining_ids
+    assert active_job["id"] in remaining_ids
+
+    # Manual full cleanup clears finished/failed jobs while keeping queued/running jobs safe
+    p_fail = tmp_path / "fail.part"
+    p_fail.write_bytes(b"B" * 200)
+    fjob = q.submit("local", "fail.blend", "blender", "auto", {"all_frames": True}, p_fail)
+    desktop.cancel_job(fjob["id"])
+    assert desktop.purge_jobs("failed")["ok"]
+    ids_after_failed = {j["id"] for j in desktop.state()["jobs"]}
+    assert fjob["id"] not in ids_after_failed and active_job["id"] in ids_after_failed
+
+    # Add a finished job and purge all_done
+    p_done = tmp_path / "done.part"
+    p_done.write_bytes(b"C" * 200)
+    djob = q.submit("local", "done.blend", "blender", "auto", {"all_frames": True}, p_done)
+    c_act = q.claim("win-4060", "LOCAL", ["blender"])
+    assert c_act["id"] == active_job["id"]
+    out_done = tmp_path / "done.out"
+    out_done.write_bytes(b"OK")
+    q.finish("win-4060", c_act["id"], c_act["lease"], part=out_done)
+    assert desktop.purge_jobs("all_done")["ok"]
+    # Completed active_job is purged; still-queued djob remains safe
+    ids_after_all = {j["id"] for j in desktop.state()["jobs"]}
+    assert active_job["id"] not in ids_after_all and djob["id"] in ids_after_all
+

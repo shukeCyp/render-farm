@@ -26,7 +26,7 @@ def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def show(row):
+def show(row, *, include_worker=False):
     fields = (
         "id",
         "kind",
@@ -41,7 +41,40 @@ def show(row):
         "input_bytes",
         "result_bytes",
     )
-    return {**{k: row[k] for k in fields}, "options": json.loads(row["options"])}
+    keys = row.keys()
+    started_at = float(row["started_at"] or 0.0) if "started_at" in keys else 0.0
+    finished_at = float(row["finished_at"] or 0.0) if "finished_at" in keys else 0.0
+    now = time.time()
+    status = row["status"]
+    if status == "running":
+        base_start = started_at or float(row["updated_at"])
+        duration_sec = max(0.0, round(now - base_start, 1))
+    elif status in ("succeeded", "failed", "cancelled"):
+        if started_at > 0:
+            duration_sec = max(0.0, round((finished_at or float(row["updated_at"])) - started_at, 1))
+        elif status in ("succeeded", "failed"):
+            duration_sec = max(0.0, round(float(row["updated_at"]) - float(row["created_at"]), 1))
+        else:
+            duration_sec = 0.0
+    else:
+        duration_sec = 0.0
+    if started_at > 0:
+        wait_sec = max(0.0, round(started_at - float(row["created_at"]), 1))
+    elif status == "queued":
+        wait_sec = max(0.0, round(now - float(row["created_at"]), 1))
+    else:
+        wait_sec = 0.0
+    data = {
+        **{k: row[k] for k in fields},
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "duration_sec": duration_sec,
+        "wait_sec": wait_sec,
+        "options": json.loads(row["options"]),
+    }
+    if include_worker:
+        data["worker"] = (row["worker"] or "") if "worker" in keys else ""
+    return data
 
 
 class Queue:
@@ -50,6 +83,7 @@ class Queue:
         self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.files = self.path / "files"
         self.files.mkdir(mode=0o700, exist_ok=True)
+        self._policy_file = self.path / "storage-policy.json"
         with self.db() as db:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS keys(
@@ -92,6 +126,10 @@ class Queue:
             for col, ddl in migrations:
                 if col not in cols:
                     db.execute(f"ALTER TABLE nodes ADD COLUMN {col} {ddl}")
+            job_cols = {r["name"] for r in db.execute("PRAGMA table_info(jobs)")}
+            for col, ddl in (("started_at", "REAL DEFAULT 0"), ("finished_at", "REAL DEFAULT 0")):
+                if col not in job_cols:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {col} {ddl}")
 
     @contextmanager
     def db(self):
@@ -156,10 +194,112 @@ class Queue:
             """UPDATE jobs SET
             status=CASE WHEN attempts>=? THEN 'failed' ELSE 'queued' END,
             error=CASE WHEN attempts>=? THEN '节点多次失联，请检查后重新提交' ELSE NULL END,
+            started_at=CASE WHEN attempts>=? THEN started_at ELSE 0 END,
+            finished_at=CASE WHEN attempts>=? THEN ? ELSE 0 END,
             assigned_gpu=NULL,worker=NULL,lease=NULL,expires=NULL,updated_at=?
             WHERE status='running' AND expires<=?""",
-            (MAX_TRIES, MAX_TRIES, now, now),
+            (MAX_TRIES, MAX_TRIES, MAX_TRIES, MAX_TRIES, now, now, now),
         )
+
+    def storage_policy(self):
+        default_threshold = min(32.0, MAX_STORAGE / GIB * 0.75)
+        policy = {
+            "auto_cleanup": True,
+            "threshold_gib": round(default_threshold, 1) if default_threshold >= 1.0 else default_threshold,
+            "last_cleanup": 0.0,
+            "last_removed": 0,
+            "last_freed_bytes": 0,
+        }
+        try:
+            raw = json.loads(self._policy_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                if isinstance(raw.get("auto_cleanup"), bool):
+                    policy["auto_cleanup"] = raw["auto_cleanup"]
+                if isinstance(raw.get("threshold_gib"), (int, float)) and raw["threshold_gib"] > 0:
+                    policy["threshold_gib"] = float(raw["threshold_gib"])
+                for k in ("last_cleanup", "last_removed", "last_freed_bytes"):
+                    if isinstance(raw.get(k), (int, float)):
+                        policy[k] = raw[k]
+        except (OSError, ValueError):
+            pass
+        return policy
+
+    def save_storage_policy(self, *, auto_cleanup=None, threshold_gib=None, last_cleanup=None, last_removed=None, last_freed_bytes=None):
+        policy = self.storage_policy()
+        if auto_cleanup is not None:
+            policy["auto_cleanup"] = bool(auto_cleanup)
+        if threshold_gib is not None:
+            val = float(threshold_gib)
+            max_gib = round(MAX_STORAGE / GIB, 1)
+            if not (1.0 <= val <= max_gib):
+                raise ValueError(f"自动清理阈值必须在 1–{max_gib:g} GB 之间。")
+            policy["threshold_gib"] = round(val, 1)
+        if last_cleanup is not None:
+            policy["last_cleanup"] = float(last_cleanup)
+        if last_removed is not None:
+            policy["last_removed"] = int(last_removed)
+        if last_freed_bytes is not None:
+            policy["last_freed_bytes"] = int(last_freed_bytes)
+        tmp = self._policy_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(policy, ensure_ascii=False), encoding="utf-8")
+        tmp.chmod(0o600)
+        os.replace(tmp, self._policy_file)
+        return policy
+
+    def _evict_to_target(self, db, target_bytes: int, *, respect_grace: bool = True) -> tuple[int, int]:
+        used = db.execute("SELECT COALESCE(SUM(input_bytes+result_bytes),0) FROM jobs").fetchone()[0]
+        if used <= target_bytes:
+            return 0, 0
+        cutoff = time.time() - EVICT_GRACE if respect_grace else time.time() + 1
+        evicted_ids = []
+        freed = 0
+        for query, params in (
+            (
+                """SELECT id, input_bytes + result_bytes AS total FROM jobs
+                WHERE status IN ('failed','cancelled') ORDER BY updated_at ASC""",
+                (),
+            ),
+            (
+                """SELECT id, input_bytes + result_bytes AS total FROM jobs
+                WHERE status='succeeded' AND updated_at<? ORDER BY updated_at ASC""",
+                (cutoff,),
+            ),
+        ):
+            if used <= target_bytes:
+                break
+            for row in db.execute(query, params).fetchall():
+                db.execute("DELETE FROM jobs WHERE id=?", (row["id"],))
+                evicted_ids.append(row["id"])
+                used -= row["total"]
+                freed += int(row["total"] or 0)
+                if used <= target_bytes:
+                    break
+        for job_id in evicted_ids:
+            for suffix in (".src", ".out"):
+                (self.files / (job_id + suffix)).unlink(missing_ok=True)
+        return len(evicted_ids), freed
+
+    def auto_cleanup_if_needed(self, *, force_recent: bool = False) -> tuple[int, int]:
+        """Evict oldest finished jobs automatically when coordinator storage exceeds the configured threshold."""
+        policy = self.storage_policy()
+        if not policy["auto_cleanup"]:
+            return 0, 0
+        threshold_bytes = max(1, int(policy["threshold_gib"] * GIB))
+        target_bytes = int(threshold_bytes * 0.7)
+        with self.db() as db:
+            used = db.execute("SELECT COALESCE(SUM(input_bytes+result_bytes),0) FROM jobs").fetchone()[0]
+            if used <= threshold_bytes:
+                return 0, 0
+            removed, freed = self._evict_to_target(db, target_bytes, respect_grace=not force_recent)
+            if removed == 0 and force_recent and used > threshold_bytes:
+                removed, freed = self._evict_to_target(db, target_bytes, respect_grace=False)
+        if removed:
+            self.save_storage_policy(
+                last_cleanup=time.time(),
+                last_removed=removed,
+                last_freed_bytes=freed,
+            )
+        return removed, freed
 
     def maintain(self, startup=False):
         now = time.time()
@@ -184,6 +324,7 @@ class Queue:
                     and path.suffix == ".part"
                 ):
                     path.unlink(missing_ok=True)
+        self.auto_cleanup_if_needed()
 
     def space(self, db, size, *, incoming=False):
         used = db.execute("SELECT COALESCE(SUM(input_bytes+result_bytes),0) FROM jobs").fetchone()[0]
@@ -257,16 +398,112 @@ class Queue:
         return r
 
     def cancel(self, owner, job):
+        now = time.time()
         with self.db() as db:
             r = self.owned(db, owner, job)
             if r["status"] not in {"queued", "running"}:
                 raise HTTPException(409, "任务已结束")
             db.execute(
-                """UPDATE jobs SET status='cancelled',updated_at=?,lease=NULL,expires=NULL
+                """UPDATE jobs SET status='cancelled',updated_at=?,finished_at=?,lease=NULL,expires=NULL
                           WHERE id=?""",
-                (time.time(), job),
+                (now, now, job),
             )
             return show(self.owned(db, owner, job))
+
+    def cancel_admin(self, job):
+        now = time.time()
+        with self.db() as db:
+            r = db.execute("SELECT * FROM jobs WHERE id=?", (job,)).fetchone()
+            if not r:
+                raise ValueError("任务不存在或已过期。")
+            if r["status"] not in {"queued", "running"}:
+                raise ValueError("任务已结束，无需取消。")
+            db.execute(
+                """UPDATE jobs SET status='cancelled',updated_at=?,finished_at=?,lease=NULL,expires=NULL
+                          WHERE id=?""",
+                (now, now, job),
+            )
+            return show(db.execute("SELECT * FROM jobs WHERE id=?", (job,)).fetchone(), include_worker=True)
+
+    def retry_admin(self, job):
+        """Requeue a failed or cancelled job whose source .blend is still on coordinator disk."""
+        now = time.time()
+        with self.db() as db:
+            r = db.execute("SELECT * FROM jobs WHERE id=?", (job,)).fetchone()
+            if not r:
+                raise ValueError("任务不存在或已过期。")
+            if r["status"] not in {"failed", "cancelled"}:
+                raise ValueError("仅失败或已取消的任务支持重试。")
+            src = self.files / (job + ".src")
+            if not src.is_file():
+                raise ValueError("原场景文件已清理，无法直接重试，请重新提交。")
+            out = self.files / (job + ".out")
+            out.unlink(missing_ok=True)
+            db.execute(
+                """UPDATE jobs SET status='queued', attempts=0, error=NULL, result_bytes=0,
+                   assigned_gpu=NULL, worker=NULL, lease=NULL, expires=NULL,
+                   started_at=0, finished_at=0, updated_at=?
+                   WHERE id=?""",
+                (now, job),
+            )
+            return show(db.execute("SELECT * FROM jobs WHERE id=?", (job,)).fetchone(), include_worker=True)
+
+    def purge_jobs(self, scope="failed"):
+        """Remove finished job records and reclaim disk files ('failed' or 'all_done')."""
+        if scope == "failed":
+            statuses = ("failed", "cancelled")
+        elif scope == "all_done":
+            statuses = ("succeeded", "failed", "cancelled")
+        else:
+            raise ValueError("不支持的清理范围。")
+        marks = ",".join("?" for _ in statuses)
+        with self.db() as db:
+            rows = db.execute(
+                f"SELECT id, input_bytes + result_bytes AS total FROM jobs WHERE status IN ({marks})",
+                statuses,
+            ).fetchall()
+            if rows:
+                db.execute(f"DELETE FROM jobs WHERE status IN ({marks})", statuses)
+            live = {r["id"] for r in db.execute("SELECT id FROM jobs")}
+        freed = 0
+        for row in rows:
+            freed += int(row["total"] or 0)
+            for suffix in (".src", ".out"):
+                (self.files / (row["id"] + suffix)).unlink(missing_ok=True)
+        # Also sweep orphan files not belonging to any live job when doing full cleanup.
+        orphan_count = 0
+        if scope == "all_done":
+            for path in list(self.files.iterdir()):
+                if path.suffix in {".src", ".out"} and path.stem not in live:
+                    try:
+                        freed += path.stat().st_size
+                        path.unlink(missing_ok=True)
+                        orphan_count += 1
+                    except OSError:
+                        pass
+        return len(rows) + orphan_count, freed
+
+    def jobs(self, limit=100):
+        """Return recent jobs for the master desktop console, joined with node metadata."""
+        now = time.time()
+        with self.db() as db:
+            self.reclaim(db, now)
+            live = {r["name"]: r for r in db.execute("SELECT name, label, ip FROM nodes")}
+            rows = db.execute(
+                """SELECT * FROM jobs
+                ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
+                         created_at DESC
+                LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = show(row, include_worker=True)
+            node = live.get(item["worker"])
+            item["worker_label"] = (node["label"] or "") if node else ""
+            item["worker_ip"] = (node["ip"] or "") if node else ""
+            result.append(item)
+        return result
 
     def pool(self):
         now = time.time()
@@ -287,7 +524,22 @@ class Queue:
                 for n in nodes
             ]
             count = db.execute("SELECT COUNT(*) FROM jobs WHERE status='queued'").fetchone()[0]
-            return {"nodes": info, "queue": count}
+            running_rows = db.execute(
+                """SELECT id, name, kind, options, started_at, updated_at
+                FROM jobs WHERE status='running' ORDER BY started_at ASC, updated_at ASC"""
+            ).fetchall()
+            running_jobs = [
+                {
+                    "id": r["id"],
+                    "name": r["name"],
+                    "kind": r["kind"],
+                    "options": json.loads(r["options"]),
+                    "started_at": float(r["started_at"] or r["updated_at"]),
+                    "elapsed_sec": max(0.0, round(now - float(r["started_at"] or r["updated_at"]), 1)),
+                }
+                for r in running_rows
+            ]
+            return {"nodes": info, "queue": count, "running_jobs": running_jobs}
 
     def stats(self):
         now = time.time()
@@ -295,14 +547,28 @@ class Queue:
             self.reclaim(db, now)
             counts = dict(db.execute("SELECT status, COUNT(*) FROM jobs GROUP BY status").fetchall())
             used = db.execute("SELECT COALESCE(SUM(input_bytes+result_bytes),0) FROM jobs").fetchone()[0]
+            dur_rows = db.execute(
+                """SELECT started_at, finished_at, created_at, updated_at FROM jobs
+                WHERE status='succeeded' ORDER BY updated_at DESC LIMIT 30"""
+            ).fetchall()
+        durations = []
+        for r in dur_rows:
+            s, f = float(r["started_at"] or 0.0), float(r["finished_at"] or 0.0)
+            d = (f or float(r["updated_at"])) - s if s > 0 else float(r["updated_at"]) - float(r["created_at"])
+            if d >= 0:
+                durations.append(d)
+        avg_dur = round(sum(durations) / len(durations), 1) if durations else 0.0
+        policy = self.storage_policy()
         return {
             "queued": counts.get("queued", 0),
             "running": counts.get("running", 0),
             "succeeded": counts.get("succeeded", 0),
             "failed": counts.get("failed", 0),
             "cancelled": counts.get("cancelled", 0),
+            "avg_duration_sec": avg_dur,
             "storage_used_bytes": used,
             "storage_max_bytes": MAX_STORAGE,
+            "storage_policy": policy,
         }
 
     def enqueue_command(self, worker: str, action: str) -> str:
@@ -366,8 +632,10 @@ class Queue:
             ).fetchall()
             live = {r["name"]: r for r in db.execute("SELECT * FROM nodes")}
             running = {
-                r["worker"]: r["name"]
-                for r in db.execute("SELECT worker, name FROM jobs WHERE status='running'")
+                r["worker"]: r
+                for r in db.execute(
+                    "SELECT worker, id, name, options, started_at, updated_at FROM jobs WHERE status='running'"
+                )
                 if r["worker"]
             }
             pending_cmds = {}
@@ -380,13 +648,19 @@ class Queue:
             name = entry["name"]
             node = live.get(name)
             online = bool(node and node["last_seen"] > now - LEASE)
+            active_job = running.get(name)
+            job_started = float(active_job["started_at"] or active_job["updated_at"]) if active_job else 0.0
             rows.append(
                 {
                     "name": name,
                     "online": online,
-                    "busy": name in running,
+                    "busy": active_job is not None,
                     "paused": bool(node["paused"]) if node else False,
-                    "job": running.get(name, ""),
+                    "job": active_job["name"] if active_job else "",
+                    "job_id": active_job["id"] if active_job else "",
+                    "job_options": json.loads(active_job["options"]) if active_job else {},
+                    "job_started_at": job_started,
+                    "job_elapsed_sec": max(0.0, round(now - job_started, 1)) if active_job else 0.0,
                     "gpu": node["gpu"] if node else "LOCAL",
                     "label": (node["label"] or "") if node else "",
                     "platform": (node["platform"] or "windows") if node else "windows",
@@ -488,8 +762,8 @@ class Queue:
             lease = secrets.token_hex(24)
             db.execute(
                 """UPDATE jobs SET status='running',attempts=attempts+1,worker=?,assigned_gpu=?,
-                       lease=?,expires=?,updated_at=? WHERE id=?""",
-                (worker, gpu, lease, now + LEASE, now, row["id"]),
+                       lease=?,expires=?,started_at=?,finished_at=0,updated_at=? WHERE id=?""",
+                (worker, gpu, lease, now + LEASE, now, now, row["id"]),
             )
             return {
                 "id": row["id"],
@@ -525,8 +799,10 @@ class Queue:
                 size = part.stat().st_size
                 self.space(db, size)
                 part.replace(self.files / (job + ".out"))
+            now = time.time()
             db.execute(
-                """UPDATE jobs SET status=?,updated_at=?,error=?,result_bytes=?,lease=NULL,expires=NULL
+                """UPDATE jobs SET status=?,updated_at=?,finished_at=?,error=?,result_bytes=?,lease=NULL,expires=NULL
                           WHERE id=?""",
-                ("failed" if error else "succeeded", time.time(), error, size, job),
+                ("failed" if error else "succeeded", now, now, error, size, job),
             )
+        self.auto_cleanup_if_needed()

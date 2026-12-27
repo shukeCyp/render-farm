@@ -69,6 +69,16 @@ main { padding-block: 28px 56px }
 .stats div { min-width: 105px; padding-right: 36px }
 .stats div + div { border-left: 1px solid #ffffff30; padding-left: 36px }
 .stats strong { font: 550 32px/1.2 ui-monospace, monospace; display: block; margin-top: 4px; color: white }
+.running-now { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px }
+.running-chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 5px 11px; border-radius: 999px;
+  background: #ffffff1a; border: 1px solid #ffffff30;
+  font-size: 12.5px; color: #e8fff1;
+}
+.running-chip strong { font-family: ui-monospace, monospace; color: #adffbe }
+.chip-dot { width: 7px; height: 7px; border-radius: 50%; background: #adffbe; flex: none }
+.meta-live { font-family: ui-monospace, monospace; color: var(--accent); font-weight: 600 }
 .workspace { display: grid; grid-template-columns: 368px minmax(0, 1fr); align-items: start; gap: 22px }
 .panel { background: white; border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 3px 5px #12302503 }
 .compose { padding: 24px }

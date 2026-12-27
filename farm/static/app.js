@@ -17,7 +17,27 @@
   let session = null;
   let direct = false;
   let file = null;
+  let lastFetchMs = 0;
   const kind = () => $("submit-job").elements.kind.value;
+
+  function formatDuration(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return "";
+    const s = Math.floor(sec);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const pad = v => String(v).padStart(2, "0");
+    return h > 0 ? h + ":" + pad(m) + ":" + pad(r) : pad(m) + ":" + pad(r);
+  }
+
+  function updateTickingTimers() {
+    if (!lastFetchMs) return;
+    const drift = Math.max(0, (Date.now() - lastFetchMs) / 1000);
+    for (const el of document.querySelectorAll("[data-live-sec]")) {
+      const base = Number(el.dataset.liveSec || "0");
+      el.textContent = (el.dataset.livePrefix || "") + formatDuration(base + drift);
+    }
+  }
 
   function message(id, text = "") {
     $(id).textContent = text;
@@ -136,6 +156,7 @@
       message("connection-error");
       s.pool = pool;
       s.jobs = jobs;
+      lastFetchMs = Date.now();
       showPool(pool);
       listJobs();
     } catch (error) {
@@ -148,7 +169,7 @@
     }
   }
 
-  function showPool({nodes, queue, mode, blender_only}) {
+  function showPool({nodes, queue, mode, blender_only, running_jobs = []}) {
     const solo = mode === "mine";
     $("mode").textContent = solo ? "局域网 Windows 渲染集群" : mode === "demo" ? "本机试跑" : "团队农场";
     $("node-label").textContent = "在线节点";
@@ -176,6 +197,29 @@
       return cards.length ? (gpuNames[gpu] || gpu) + " × " + cards.length + "（空闲 " + cards.filter(n => !n.busy).length + "）" : "";
     });
     $("nodes").textContent = devices.filter(Boolean).join("　") || "暂无在线节点，已提交的任务将留在队列中。";
+    const box = $("running-now");
+    if (box) {
+      box.hidden = !running_jobs.length;
+      if (running_jobs.length) {
+        box.replaceChildren(
+          ...running_jobs.map(rj => {
+            const chip = document.createElement("span");
+            chip.className = "running-chip";
+            const dot = document.createElement("i");
+            dot.className = "chip-dot";
+            const label = document.createElement("span");
+            const eng = engines[rj.options?.engine] || "Cycles";
+            label.textContent = "正在渲染 " + rj.name + "（" + eng + "）";
+            const timer = document.createElement("strong");
+            timer.dataset.liveSec = String(rj.elapsed_sec || 0);
+            timer.dataset.livePrefix = "已渲 ";
+            timer.textContent = "已渲 " + formatDuration(rj.elapsed_sec || 0);
+            chip.append(dot, label, timer);
+            return chip;
+          })
+        );
+      }
+    }
     availability();
   }
 
@@ -414,10 +458,29 @@
     meta.push(gpu, dateFormat.format(job.created_at * 1000));
     if (job.attempts > 1) meta.push("第 " + job.attempts + " 次尝试");
     if (job.result_bytes) meta.push(fileSize(job.result_bytes));
+    if (job.status === "succeeded" || job.status === "failed") {
+      if (job.duration_sec > 0) meta.push("耗时 " + formatDuration(job.duration_sec));
+    }
     row.querySelector("use").setAttribute("href", scene ? "#cube" : "#video");
     row.querySelector("strong").textContent = job.name;
-    row.querySelector(".meta").textContent = meta.join(" · ");
-    row.querySelector(".meta").title = "任务 ID " + job.id;
+    const metaEl = row.querySelector(".meta");
+    metaEl.textContent = meta.join(" · ");
+    if (job.status === "running") {
+      const live = document.createElement("span");
+      live.className = "meta-live";
+      live.dataset.liveSec = String(job.duration_sec || 0);
+      live.dataset.livePrefix = " · 已渲 ";
+      live.textContent = " · 已渲 " + formatDuration(job.duration_sec || 0);
+      metaEl.append(live);
+    } else if (job.status === "queued") {
+      const live = document.createElement("span");
+      live.className = "meta-live";
+      live.dataset.liveSec = String(job.wait_sec || 0);
+      live.dataset.livePrefix = " · 排队 ";
+      live.textContent = " · 排队 " + formatDuration(job.wait_sec || 0);
+      metaEl.append(live);
+    }
+    metaEl.title = "任务 ID " + job.id;
     const status = row.querySelector(".status");
     status.textContent = statuses[job.status];
     status.classList.add(job.status);
@@ -491,5 +554,6 @@
   }
   configure();
   boot();
+  setInterval(updateTickingTimers, 1000);
   window.addEventListener("pageshow", event => { if (event.persisted && !session) boot(); });
 })();

@@ -27,6 +27,22 @@
 
   const clock = (t) => (t ? new Date(t * 1000).toLocaleTimeString("zh-CN", { hour12: false }) : "—");
   const fmtGb = (b) => (Number.isFinite(b) ? (b / 1024 ** 3).toFixed(1) : "0.0");
+  const fmtBytes = (b) => {
+    if (!Number.isFinite(b) || b <= 0) return "—";
+    if (b < 1024 * 1024) return Math.ceil(b / 1024) + " KB";
+    if (b < 1024 ** 3) return (b / (1024 * 1024)).toFixed(1) + " MB";
+    return (b / 1024 ** 3).toFixed(2) + " GB";
+  };
+  const fmtDur = (sec) => {
+    if (!Number.isFinite(sec) || sec < 0) return "—";
+    const s = Math.floor(sec);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const pad = (v) => String(v).padStart(2, "0");
+    if (h > 0) return h + ":" + pad(m) + ":" + pad(r);
+    return pad(m) + ":" + pad(r);
+  };
   const fmtUptime = (sec) => {
     if (!Number.isFinite(sec) || sec <= 0) return "";
     const m = Math.floor(sec / 60);
@@ -34,6 +50,18 @@
     const h = Math.floor(m / 60);
     if (h < 24) return h + "小时" + (m % 60 ? (m % 60) + "分" : "");
     return Math.floor(h / 24) + "天" + (h % 24) + "小时";
+  };
+  const engineLabel = (e) => ({ cycles: "Cycles", eevee: "EEVEE", workbench: "Workbench" }[e] || "Cycles");
+  const jobSummary = (j) => {
+    const o = j.options || {};
+    if (j.kind === "ffmpeg") return "FFmpeg" + (o.height ? " · " + o.height + "p" : "");
+    const parts = [engineLabel(o.engine)];
+    if (o.all_frames) parts.push("整镜头连渲");
+    else if (o.frame_end !== undefined) parts.push("帧 " + (o.frame || 1) + "–" + o.frame_end);
+    else if (o.frame !== undefined) parts.push("第 " + o.frame + " 帧");
+    if (o.samples) parts.push(o.samples + "采样");
+    if (o.width && o.height) parts.push(o.width + "×" + o.height);
+    return parts.join(" · ");
   };
 
   const actionNames = {
@@ -44,8 +72,16 @@
     update: "远程更新 EXE",
     stop: "停止节点",
   };
+  const statusLabels = {
+    running: "渲染中",
+    queued: "排队中",
+    succeeded: "已完成",
+    failed: "失败",
+    cancelled: "已取消",
+  };
 
   let state = null;
+  let stateAtMs = 0;
   let api = null;
   let pending = "";
   let loading = false;
@@ -53,12 +89,18 @@
   let noticeTimer = null;
   let edited = false;
   let activeFilter = "all";
+  let activeTaskFilter = "all";
+  let taskQuery = "";
   let logQuery = "";
   let nodeSig = "";
+  let taskSig = "";
+  let ovTaskSig = "";
+  let liveSig = "";
   let logSig = "";
   let modalCred = null;
 
   const locked = () => !!(offline || pending || state?.busy);
+  const driftSec = () => (stateAtMs ? Math.max(0, (Date.now() - stateAtMs) / 1000) : 0);
 
   function notify(msg, error = false) {
     clearTimeout(noticeTimer);
@@ -86,12 +128,17 @@
     $("collapse").setAttribute("aria-label", folded ? "展开侧栏" : "收起侧栏");
   };
   $("connection").onclick = () => view("agent");
+  $("kpi-jobs-card").onclick = $("live-to-tasks").onclick = $("ov-more-tasks").onclick = () => view("tasks");
   $("latest").onclick = () => {
     $("log-list").scrollTop = $("log-list").scrollHeight;
   };
   $("log-filter").oninput = () => {
     logQuery = $("log-filter").value.trim().toLowerCase();
     renderLogs(true);
+  };
+  $("task-search").oninput = () => {
+    taskQuery = $("task-search").value.trim().toLowerCase();
+    renderTasks(true);
   };
 
   function ask(title, body, lines, action, danger = false) {
@@ -146,6 +193,7 @@
     return perform("start_lan", host, port);
   }
 
+  // Add Node modal
   function openAddModal(cred = null) {
     if (!state) return;
     modalCred = cred;
@@ -177,8 +225,42 @@
     }
   }
 
-  // Modal & global button wiring
-  $("open-add").onclick = $("add-node-btn").onclick = $("empty-add-btn").onclick = () => openAddModal();
+  // Storage policy modal
+  function openStorageModal() {
+    if (!state) return;
+    const pol = state.stats?.storage_policy || { auto_cleanup: true, threshold_gib: 32 };
+    $("st-auto-toggle").checked = !!pol.auto_cleanup;
+    $("st-threshold-input").value = String(pol.threshold_gib || 32);
+    const maxGb = Math.max(4, Math.round((state.stats?.storage_max_bytes || 64 * 1024 ** 3) / 1024 ** 3));
+    $("st-threshold-input").max = String(maxGb);
+    renderStorageModal();
+    $("storage-modal").showModal();
+    $("storage-modal").focus({ preventScroll: true });
+  }
+
+  function renderStorageModal() {
+    if (!state) return;
+    const st = state.stats || {};
+    const used = st.storage_used_bytes || 0;
+    const limit = st.storage_max_bytes || 64 * 1024 ** 3;
+    const pct = Math.min(100, Math.round((used / Math.max(1, limit)) * 100));
+    $("st-usage-label").textContent = fmtGb(used) + " / " + fmtGb(limit) + " GB (" + pct + "%)";
+    const bar = $("st-usage-bar");
+    bar.style.width = pct + "%";
+    bar.className = pct >= 80 ? "high" : pct >= 55 ? "mid" : "";
+    const pol = st.storage_policy || {};
+    $("st-last-auto").textContent = pol.last_cleanup
+      ? "上次自动清理：" + clock(pol.last_cleanup) + " · 清理 " + pol.last_removed + " 项，释放 " + fmtBytes(pol.last_freed_bytes)
+      : "自动清理就绪：将在超过阈值时自动淘汰最旧历史任务";
+    const onlineCount = (state.workers || []).filter((w) => w.online).length;
+    $("st-clean-workers").disabled = locked() || !onlineCount;
+    $("st-purge-failed").disabled = locked();
+    $("st-purge-all").disabled = locked();
+    $("st-save-policy").disabled = locked();
+  }
+
+  // Global wiring
+  $("open-add").onclick = $("empty-add-btn").onclick = () => openAddModal();
   $("add-close").onclick = $("add-done-btn").onclick = () => {
     modalCred = null;
     $("add-modal").close();
@@ -189,6 +271,51 @@
       $("add-modal").close();
     }
   });
+  $("open-storage-btn").onclick =
+    $("kpi-storage-card").onclick =
+    $("tasks-storage-cfg").onclick =
+    $("agent-open-storage").onclick =
+      () => openStorageModal();
+  $("storage-close").onclick = $("storage-done").onclick = () => $("storage-modal").close();
+  $("storage-modal").addEventListener("click", (e) => {
+    if (e.target === $("storage-modal")) $("storage-modal").close();
+  });
+  for (const b of all(".preset-btn[data-gb]")) {
+    b.onclick = () => {
+      $("st-threshold-input").value = b.dataset.gb;
+    };
+  }
+  $("st-save-policy").onclick = async () => {
+    const auto = $("st-auto-toggle").checked;
+    const gb = Number($("st-threshold-input").value);
+    if (!Number.isFinite(gb) || gb < 1) return notify("请输入有效的清理阈值（GB）。", true);
+    await perform("set_storage_policy", auto, gb);
+    renderStorageModal();
+  };
+
+  async function purge(scope) {
+    if (locked()) return;
+    if (scope === "all_done") {
+      const yes = await ask(
+        "主控手动全部清理",
+        "将清空主控磁盘上所有已完成、失败和已取消的任务记录及对应 .blend / .zip 文件以释放空间。正在运行和排队中的任务不会受影响。",
+        [],
+        "确认全部清理",
+        true,
+      );
+      if (!yes) return;
+    }
+    await perform("purge_jobs", scope);
+    if ($("storage-modal").open) renderStorageModal();
+  }
+
+  $("ov-purge-failed").onclick = $("tasks-purge-failed").onclick = $("st-purge-failed").onclick = () =>
+    purge("failed");
+  $("ov-purge-all").onclick = $("tasks-purge-all").onclick = $("st-purge-all").onclick = () =>
+    purge("all_done");
+  $("st-clean-workers").onclick = () => controlAll("cleanup");
+  $("sample-btn").onclick = $("tasks-sample-btn").onclick = () => perform("submit_sample");
+
   $("win-node-name").oninput = () => renderAddModal();
   $("win-create-btn").onclick = async () => {
     if (locked()) return;
@@ -223,7 +350,7 @@
   $("copy").onclick = $("copy2").onclick = () => perform("copy_agent");
   $("test-lan").onclick = () => perform("test");
   $("fetch-exe").onclick = $("kpi-exe-card").onclick = () => perform("fetch_windows_exe");
-  $("nodes-start-lan").onclick = $("lan-banner-start").onclick = $("modal-start-lan").onclick = () => startLan();
+  $("lan-banner-start").onclick = $("modal-start-lan").onclick = () => startLan();
   $("clear-reports-btn").onclick = () => perform("clear_reports");
   $("open-reports-page").onclick = () => perform("open_windows_page");
 
@@ -255,8 +382,17 @@
       renderNodes(true);
     };
   }
+  for (const tab of all("#task-filter-pills button[data-task-filter]")) {
+    tab.onclick = () => {
+      activeTaskFilter = tab.dataset.taskFilter;
+      for (const b of all("#task-filter-pills button[data-task-filter]")) {
+        b.setAttribute("aria-selected", String(b.dataset.taskFilter === activeTaskFilter));
+      }
+      renderTasks(true);
+    };
+  }
 
-  // Batch remote control
+  // Batch & single-node remote control
   async function controlAll(action, confirmMsg = "") {
     if (!state || locked()) return;
     const onlineWorkers = (state.workers || []).filter((w) => w.online);
@@ -285,7 +421,6 @@
       "将向全部在线子电脑推送主控机缓存的最新 render-node.exe，校验 SHA-256 后自动覆盖并重启上线。",
     );
 
-  // Single-node remote control
   async function controlOne(w, action) {
     if (locked()) return;
     if (action === "stop" || action === "update") {
@@ -334,7 +469,65 @@
     await perform("remove_worker", w.name);
   }
 
-  function matchFilter(w) {
+  async function cancelJob(j) {
+    if (locked()) return;
+    const yes = await ask(
+      "取消任务 · " + j.name,
+      j.status === "running"
+        ? "该任务正在节点 " + (j.worker || "GPU") + " 上渲染，取消后节点会在下一次心跳中止渲染。"
+        : "确定从排队队列中取消该任务吗？",
+      [],
+      "确认取消",
+      true,
+    );
+    if (!yes) return;
+    await perform("cancel_job", j.id);
+  }
+
+  async function retryJob(j) {
+    if (locked()) return;
+    await perform("retry_job", j.id);
+  }
+
+  function renderLiveBoard(force = false) {
+    const jobs = (state.jobs || []).filter((j) => j.status === "running");
+    const sig = JSON.stringify([jobs.map((j) => [j.id, j.worker, j.name, j.started_at]), locked()]);
+    $("live-count").textContent = jobs.length + " 个任务运行中";
+    $("live-dot").classList.toggle("active", jobs.length > 0);
+    $("live-empty").hidden = jobs.length > 0;
+    $("live-cards").hidden = jobs.length === 0;
+    if (!force && sig === liveSig) {
+      updateLiveTimers();
+      return;
+    }
+    liveSig = sig;
+    const d = driftSec();
+    $("live-cards").replaceChildren(
+      ...jobs.map((j) => {
+        const card = el("div", undefined, "live-card");
+        const top = el("div", undefined, "live-card-top");
+        const nodeName = j.worker_label || j.worker || "GPU 节点";
+        const badge = el("span", nodeName + (j.worker_ip ? " · " + j.worker_ip : ""), "tag gpu-LOCAL");
+        const timer = el("strong", "已渲 " + fmtDur((j.duration_sec || 0) + d), "live-timer");
+        timer.dataset.baseDur = String(j.duration_sec || 0);
+        timer.dataset.prefix = "已渲 ";
+        top.append(badge, timer);
+
+        const mid = el("div", undefined, "live-card-mid");
+        mid.append(el("b", j.name), el("small", jobSummary(j) + " · 输入 " + fmtBytes(j.input_bytes)));
+
+        const foot = el("div", undefined, "live-card-foot");
+        foot.append(
+          el("span", "开始于 " + clock(j.started_at || j.updated_at) + " · #" + j.id.slice(0, 8), "helper"),
+          btn("取消", () => cancelJob(j), "flat error sm"),
+        );
+        card.append(top, mid, foot);
+        return card;
+      }),
+    );
+  }
+
+  function matchNodeFilter(w) {
     if (activeFilter === "online") return w.online;
     if (activeFilter === "busy") return w.online && w.busy;
     if (activeFilter === "paused") return w.online && w.paused;
@@ -356,19 +549,45 @@
       "空闲 " + idle.length + " · 渲染中 " + busy.length + " · 已暂停 " + paused.length;
 
     const st = state.stats || {};
-    $("kpi-jobs").textContent = (st.queued || 0) + " 排队";
+    const activeTasks = (st.running || 0) + (st.queued || 0);
+    $("task-count").textContent = String(activeTasks);
+    $("kpi-jobs").textContent = (st.running || 0) + " 渲染中";
     $("kpi-jobs-sub").textContent =
-      "运行 " + (st.running || 0) + " · 已完成 " + (st.succeeded || 0) + " · 失败 " + (st.failed || 0);
+      "排队 " +
+      (st.queued || 0) +
+      " · 完成 " +
+      (st.succeeded || 0) +
+      " · 均耗时 " +
+      (st.avg_duration_sec ? fmtDur(st.avg_duration_sec) : "—");
 
-    const usedGb = fmtGb(st.storage_used_bytes || 0);
-    const limitGb = fmtGb(st.storage_max_bytes || 64 * 1024 ** 3);
-    $("kpi-storage").textContent = usedGb + " / " + limitGb + " GB";
+    const used = st.storage_used_bytes || 0;
+    const limit = st.storage_max_bytes || 64 * 1024 ** 3;
+    const pct = Math.min(100, Math.round((used / Math.max(1, limit)) * 100));
+    const pol = st.storage_policy || { auto_cleanup: true, threshold_gib: 32 };
+    $("kpi-storage").textContent = fmtGb(used) + " / " + fmtGb(limit) + " GB";
+    const sBar = $("kpi-storage-bar");
+    sBar.style.width = pct + "%";
+    sBar.className = pct >= 80 ? "high" : pct >= 55 ? "mid" : "";
+    $("kpi-storage-sub").textContent = pol.auto_cleanup
+      ? "自动清理阈值 " + pol.threshold_gib + " GB（已开启）"
+      : "按阈值自动清理已关闭";
+    $("agent-storage-summary").textContent =
+      "当前占用 " +
+      fmtGb(used) +
+      " / " +
+      fmtGb(limit) +
+      " GB（" +
+      pct +
+      "%）· " +
+      (pol.auto_cleanup ? "超过 " + pol.threshold_gib + " GB 自动清理旧任务" : "自动清理已关闭");
+    $("tasks-storage-note").textContent =
+      "主控存储：" + fmtGb(used) + " / " + fmtGb(limit) + " GB" + (pol.auto_cleanup ? "（>" + pol.threshold_gib + " GB 自动清理）" : "");
 
     const exe = state.exe || {};
     if (exe.available) {
       const mb = (exe.size / (1024 * 1024)).toFixed(1);
       $("kpi-exe").textContent = "已就绪 · " + mb + " MB";
-      $("kpi-exe-sub").textContent = "v" + (exe.version || state.version) + " · 支持内网直下与远程更新";
+      $("kpi-exe-sub").textContent = "v" + (exe.version || state.version) + " · 内网直下与远程更新";
       $("exe-pill").textContent = "EXE 已缓存 (" + mb + " MB)";
       $("exe-pill").classList.add("ready");
     } else {
@@ -393,48 +612,39 @@
     const setupUrl = state.setup_url || "http://" + state.host + ":" + state.port + "/windows";
     $("setup-url-text").textContent = setupUrl;
     $("lan-banner").hidden = !!state.running;
-    $("nodes-start-lan").hidden = !!state.running;
 
-    const filtered = workers.filter(matchFilter);
-    const sig = JSON.stringify([filtered, activeFilter, locked(), !!exe.available]);
+    const filtered = workers.filter(matchNodeFilter);
+    const sig = JSON.stringify([
+      filtered.map((w) => [w.name, w.online, w.busy, w.paused, w.job, w.ip, w.disk_free_gb, w.status_note, w.pending_commands]),
+      activeFilter,
+      locked(),
+      !!exe.available,
+    ]);
     if (!force && sig === nodeSig) return;
     nodeSig = sig;
 
     $("no-nodes").hidden = filtered.length > 0;
-    if (!filtered.length) {
-      $("empty-title").textContent = workers.length ? "当前筛选下没有节点" : "还没有接入 Windows 渲染节点";
-      $("empty-desc").textContent = workers.length
-        ? "可切换上方状态筛选查看全部节点。"
-        : "在局域网 Windows 显卡电脑浏览器打开下方下载页，下载并双击 render-node.exe 即可全自动上线。";
-    }
-
-    const body = $("nodes-body");
-    body.replaceChildren(
+    const d = driftSec();
+    $("nodes-body").replaceChildren(
       ...filtered.map((w) => {
         const tr = el("tr");
-
-        // 1. Node name + IP + version + uptime
         const metaParts = [];
         if (w.ip) metaParts.push(w.ip);
         if (w.version) metaParts.push("v" + w.version);
         const up = fmtUptime(w.uptime_sec);
-        if (w.online && up) metaParts.push("运行 " + up);
+        if (w.online && up) metaParts.push("在线 " + up);
         cell(tr, el("b", w.name, "session-name"), el("small", metaParts.join(" · ") || "等待首次上线"));
 
-        // 2. GPU / Blender
         const hw = el("div", undefined, "hw-cell");
         const gpuLabel = w.label || (w.gpu === "LOCAL" ? "Windows NVIDIA" : w.gpu || "NVIDIA");
         hw.append(el("span", gpuLabel, "tag gpu-LOCAL"));
-        const blenderInfo = w.blender || (w.online ? "Blender 已就绪" : "—");
-        cell(tr, hw, el("small", blenderInfo));
+        cell(tr, hw, el("small", w.blender || (w.online ? "Blender 已就绪" : "—")));
 
-        // 3. Disk free + last cleanup
         const diskText = w.disk_free_gb > 0 ? w.disk_free_gb.toFixed(1) + " GB 剩余" : "—";
         const cleanupText = w.last_cleanup ? "清理 " + clock(w.last_cleanup) : "自动清理已启用";
         const diskCls = w.disk_free_gb > 0 && w.disk_free_gb < 15 ? "warn-text" : "";
         cell(tr, el("span", diskText, diskCls), el("small", cleanupText));
 
-        // 4. Status + status_note + pending commands
         let pillText = "离线";
         let pillCls = "stage-pill";
         if (w.online) {
@@ -453,48 +663,178 @@
         statusWrap.append(el("span", pillText, pillCls));
         if (w.pending_commands && w.pending_commands.length) {
           const cmds = w.pending_commands.map((a) => actionNames[a] || a).join(" / ");
-          statusWrap.append(el("span", "指令下发中: " + cmds, "mini-badge warn"));
+          statusWrap.append(el("span", "指令: " + cmds, "mini-badge warn"));
         }
         cell(tr, statusWrap, el("small", w.status_note || (w.online ? "受主控托管中" : "等待节点启动")));
 
-        // 5. Current job + heartbeat
-        const jobTxt = w.job || (w.online ? "空闲待命" : "—");
-        cell(tr, el("span", jobTxt, "mono-time"), el("small", "心跳 " + clock(w.last_seen)));
+        if (w.busy && w.job) {
+          const tSpan = el("small", "已渲 " + fmtDur((w.job_elapsed_sec || 0) + d), "live-timer-inline");
+          tSpan.dataset.baseDur = String(w.job_elapsed_sec || 0);
+          tSpan.dataset.prefix = "已渲 ";
+          cell(tr, el("b", w.job), tSpan);
+        } else {
+          cell(tr, el("span", w.online ? "空闲待命" : "—", "mono-time"), el("small", "心跳 " + clock(w.last_seen)));
+        }
 
-        // 6. Remote control actions
         const ops = el("div", undefined, "ops");
-        const offOrBusy = locked() || !w.online;
+        const off = locked() || !w.online;
         const toggleBtn = btn(
           w.paused ? "恢复" : "暂停",
           () => controlOne(w, w.paused ? "resume" : "pause"),
           w.paused ? "primary sm" : "sm",
-          w.paused ? "恢复该节点接单" : "暂停该节点接单",
         );
-        toggleBtn.disabled = offOrBusy;
-
-        const cleanBtn = btn("清理", () => controlOne(w, "cleanup"), "sm", "立即清理该电脑本地渲染临时目录");
-        cleanBtn.disabled = offOrBusy;
-
-        const restartBtn = btn("重启", () => controlOne(w, "restart"), "sm", "远程重启该节点进程");
-        restartBtn.disabled = offOrBusy;
-
-        const updateBtn = btn("更新", () => controlOne(w, "update"), "sm", "远程推送新版 render-node.exe");
-        updateBtn.disabled = offOrBusy || !exe.available;
-
-        const stopBtn = btn("停止", () => controlOne(w, "stop"), "flat error sm", "远程停止该节点");
-        stopBtn.disabled = offOrBusy;
-
-        const keyBtn = btn("密钥", () => rotateWorker(w), "flat sm", "轮换节点密钥");
+        toggleBtn.disabled = off;
+        const cleanBtn = btn("清理", () => controlOne(w, "cleanup"), "sm");
+        cleanBtn.disabled = off;
+        const restartBtn = btn("重启", () => controlOne(w, "restart"), "sm");
+        restartBtn.disabled = off;
+        const updateBtn = btn("更新", () => controlOne(w, "update"), "sm");
+        updateBtn.disabled = off || !exe.available;
+        const stopBtn = btn("停止", () => controlOne(w, "stop"), "flat error sm");
+        stopBtn.disabled = off;
+        const keyBtn = btn("密钥", () => rotateWorker(w), "flat sm");
         keyBtn.disabled = locked();
-
-        const delBtn = btn("移除", () => removeWorker(w), "flat error sm", "移除该节点");
+        const delBtn = btn("移除", () => removeWorker(w), "flat error sm");
         delBtn.disabled = locked();
-
         ops.append(toggleBtn, cleanBtn, restartBtn, updateBtn, stopBtn, keyBtn, delBtn);
         cell(tr, ops);
         return tr;
       }),
     );
+  }
+
+  function buildTaskRow(j) {
+    const tr = el("tr");
+    const d = driftSec();
+
+    // 1. Name + render params + file sizes
+    const sizeInfo =
+      "输入 " + fmtBytes(j.input_bytes) + (j.result_bytes ? " → 输出 " + fmtBytes(j.result_bytes) : "");
+    cell(tr, el("b", j.name), el("small", jobSummary(j) + " · " + sizeInfo));
+
+    // 2. Worker node
+    if (j.worker) {
+      const wLabel = j.worker_label || j.worker;
+      cell(tr, el("span", wLabel, "session-name"), el("small", j.worker_ip || j.worker));
+    } else {
+      cell(tr, el("span", j.status === "queued" ? "等待主控分配" : "—", "helper"));
+    }
+
+    // 3. Status + error
+    const sCls =
+      j.status === "running"
+        ? "stage-pill busy"
+        : j.status === "succeeded"
+          ? "stage-pill idle"
+          : j.status === "queued"
+            ? "stage-pill warn"
+            : j.status === "failed"
+              ? "stage-pill err"
+              : "stage-pill";
+    const statusChildren = [el("span", statusLabels[j.status] || j.status, sCls)];
+    if (j.error) statusChildren.push(el("small", j.error, "err-text"));
+    else if (j.attempts > 1) statusChildren.push(el("small", "第 " + j.attempts + " 次尝试"));
+    cell(tr, ...statusChildren);
+
+    // 4. Render duration + queue wait time
+    if (j.status === "running") {
+      const live = el("b", "已渲 " + fmtDur((j.duration_sec || 0) + d), "live-timer-inline");
+      live.dataset.baseDur = String(j.duration_sec || 0);
+      live.dataset.prefix = "已渲 ";
+      cell(tr, live, el("small", j.wait_sec ? "排队 " + fmtDur(j.wait_sec) : "立即开始"));
+    } else if (j.status === "queued") {
+      const waitEl = el("span", "排队 " + fmtDur((j.wait_sec || 0) + d), "mono-time");
+      waitEl.dataset.baseDur = String(j.wait_sec || 0);
+      waitEl.dataset.prefix = "排队 ";
+      cell(tr, waitEl, el("small", "尚未开始渲染"));
+    } else {
+      const durTxt = j.duration_sec > 0 ? "耗时 " + fmtDur(j.duration_sec) : "—";
+      cell(tr, el("span", durTxt, "mono-time"), el("small", j.wait_sec ? "排队 " + fmtDur(j.wait_sec) : ""));
+    }
+
+    // 5. Timestamps
+    const subTime = clock(j.created_at);
+    const endTime = j.finished_at ? clock(j.finished_at) : j.started_at ? "始 " + clock(j.started_at) : "—";
+    cell(tr, el("span", subTime, "mono-time"), el("small", endTime));
+
+    // 6. Actions
+    const ops = el("div", undefined, "ops");
+    if (j.status === "running" || j.status === "queued") {
+      const cBtn = btn("取消", () => cancelJob(j), "flat error sm");
+      cBtn.disabled = locked();
+      ops.append(cBtn);
+    } else if (j.status === "failed" || j.status === "cancelled") {
+      const rBtn = btn("重试", () => retryJob(j), "sm", "直接使用主控已保存的 .blend 重新入队");
+      rBtn.disabled = locked();
+      ops.append(rBtn);
+    } else {
+      ops.append(el("span", "#" + j.id.slice(0, 6), "helper"));
+    }
+    cell(tr, ops);
+    return tr;
+  }
+
+  function renderTasks(force = false) {
+    const jobs = state.jobs || [];
+
+    // Overview compact task list (top 12 tasks)
+    const topJobs = jobs.slice(0, 12);
+    $("overview-task-summary").textContent =
+      "共 " +
+      jobs.length +
+      " 条近期任务 · 运行中 " +
+      jobs.filter((j) => j.status === "running").length +
+      " · 排队 " +
+      jobs.filter((j) => j.status === "queued").length;
+    $("ov-no-tasks").hidden = topJobs.length > 0;
+    const ovSig = JSON.stringify([topJobs.map((j) => [j.id, j.status, j.worker, j.result_bytes, j.error]), locked()]);
+    if (force || ovSig !== ovTaskSig) {
+      ovTaskSig = ovSig;
+      $("overview-tasks-body").replaceChildren(...topJobs.map(buildTaskRow));
+    }
+
+    // Full Tasks tab
+    const counts = {
+      all: jobs.length,
+      running: jobs.filter((j) => j.status === "running").length,
+      queued: jobs.filter((j) => j.status === "queued").length,
+      succeeded: jobs.filter((j) => j.status === "succeeded").length,
+      failed: jobs.filter((j) => j.status === "failed").length,
+      cancelled: jobs.filter((j) => j.status === "cancelled").length,
+    };
+    for (const [key, val] of Object.entries(counts)) {
+      const badge = document.querySelector('#task-filter-pills [data-tcount="' + key + '"]');
+      if (badge) badge.textContent = String(val);
+    }
+
+    const filtered = jobs.filter((j) => {
+      if (activeTaskFilter !== "all" && j.status !== activeTaskFilter) return false;
+      if (taskQuery) {
+        const hay = (j.name + " " + (j.worker || "") + " " + (j.worker_label || "") + " " + (j.worker_ip || "")).toLowerCase();
+        if (!hay.includes(taskQuery)) return false;
+      }
+      return true;
+    });
+    const sig = JSON.stringify([
+      filtered.map((j) => [j.id, j.status, j.worker, j.result_bytes, j.error]),
+      activeTaskFilter,
+      taskQuery,
+      locked(),
+    ]);
+    if (!force && sig === taskSig) return;
+    taskSig = sig;
+    $("no-tasks").hidden = filtered.length > 0;
+    $("no-tasks-title").textContent = jobs.length ? "当前筛选下没有任务" : "暂无渲染任务";
+    $("tasks-body").replaceChildren(...filtered.map(buildTaskRow));
+  }
+
+  function updateLiveTimers() {
+    if (!state) return;
+    const d = driftSec();
+    for (const node of document.querySelectorAll("[data-base-dur]")) {
+      const base = Number(node.dataset.baseDur || "0");
+      node.textContent = (node.dataset.prefix || "") + fmtDur(base + d);
+    }
   }
 
   function renderLogs(force = false) {
@@ -533,8 +873,8 @@
         const body = idx > 0 ? line.slice(idx + 2) : line;
         let cls = "log-row";
         if (/失败|异常|错误|无效/.test(body)) cls += " is-err";
-        else if (/停止|暂停|警告/.test(body)) cls += " is-warn";
-        else if (/完成|已启动|通过|缓存|就绪|下发/.test(body)) cls += " is-ok";
+        else if (/停止|暂停|警告|取消/.test(body)) cls += " is-warn";
+        else if (/完成|已启动|通过|缓存|就绪|下发|清理|重试/.test(body)) cls += " is-ok";
         const row = el("div", undefined, cls);
         if (ts) row.append(el("span", ts, "log-ts"));
         row.append(el("span", body));
@@ -577,8 +917,13 @@
     $("fetch-exe").disabled = busy;
     $("fetch-exe").classList.toggle("spinning", pending === "fetch_windows_exe");
     $("open-add").disabled = busy;
-    $("add-node-btn").disabled = busy;
-    $("nodes-start-lan").disabled = busy;
+    $("sample-btn").disabled = busy || !onlineCount;
+    $("tasks-sample-btn").disabled = busy || !onlineCount;
+    $("open-storage-btn").disabled = busy;
+    $("ov-purge-failed").disabled = busy;
+    $("ov-purge-all").disabled = busy;
+    $("tasks-purge-failed").disabled = busy;
+    $("tasks-purge-all").disabled = busy;
     $("lan-banner-start").disabled = busy;
     $("power-button").disabled = busy;
     $("test-lan").disabled = busy || !running;
@@ -601,10 +946,13 @@
   function render() {
     if (!state) return;
     syncControls();
+    renderLiveBoard();
     renderNodes();
+    renderTasks();
     renderLogs();
     renderAgent();
     if ($("add-modal").open) renderAddModal();
+    if ($("storage-modal").open) renderStorageModal();
   }
 
   async function poll() {
@@ -612,6 +960,7 @@
     loading = true;
     try {
       state = await api.state();
+      stateAtMs = Date.now();
       offline = false;
       render();
     } catch {
@@ -628,6 +977,7 @@
       $("standalone").hidden = true;
       poll();
       setInterval(poll, 2000);
+      setInterval(updateLiveTimers, 1000);
     } else {
       $("standalone").hidden = false;
       $("status").textContent = "仅预览";

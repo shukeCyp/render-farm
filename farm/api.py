@@ -62,6 +62,10 @@ class Job(BaseModel):
     attempts: int
     created_at: float
     updated_at: float
+    started_at: float = 0.0
+    finished_at: float = 0.0
+    duration_sec: float = 0.0
+    wait_sec: float = 0.0
     input_bytes: int
     result_bytes: int
     options: dict[str, int | str | bool]
@@ -128,11 +132,21 @@ class Node(BaseModel):
     busy: bool
 
 
+class RunningJob(BaseModel):
+    id: str
+    name: str
+    kind: Kind
+    options: dict[str, int | str | bool]
+    started_at: float
+    elapsed_sec: float
+
+
 class Pool(BaseModel):
     nodes: list[Node]
     queue: int
     mode: str
     blender_only: bool = False
+    running_jobs: list[RunningJob] = Field(default_factory=list)
 
 
 errors = {

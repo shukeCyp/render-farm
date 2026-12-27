@@ -658,6 +658,26 @@
             "type": "number",
             "title": "Updated At"
           },
+          "started_at": {
+            "type": "number",
+            "title": "Started At",
+            "default": 0.0
+          },
+          "finished_at": {
+            "type": "number",
+            "title": "Finished At",
+            "default": 0.0
+          },
+          "duration_sec": {
+            "type": "number",
+            "title": "Duration Sec",
+            "default": 0.0
+          },
+          "wait_sec": {
+            "type": "number",
+            "title": "Wait Sec",
+            "default": 0.0
+          },
           "input_bytes": {
             "type": "integer",
             "title": "Input Bytes"
@@ -770,6 +790,13 @@
             "type": "boolean",
             "title": "Blender Only",
             "default": false
+          },
+          "running_jobs": {
+            "items": {
+              "$ref": "#/components/schemas/RunningJob"
+            },
+            "type": "array",
+            "title": "Running Jobs"
           }
         },
         "type": "object",
@@ -779,6 +806,61 @@
           "mode"
         ],
         "title": "Pool"
+      },
+      "RunningJob": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "blender",
+              "ffmpeg"
+            ],
+            "title": "Kind"
+          },
+          "options": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Options"
+          },
+          "started_at": {
+            "type": "number",
+            "title": "Started At"
+          },
+          "elapsed_sec": {
+            "type": "number",
+            "title": "Elapsed Sec"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "options",
+          "started_at",
+          "elapsed_sec"
+        ],
+        "title": "RunningJob"
       },
       "ValidationError": {
         "properties": {

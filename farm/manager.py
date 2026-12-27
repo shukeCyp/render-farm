@@ -152,6 +152,7 @@ class Desktop:
         base = self._url if running else f"http://{self._host}:{self._port}"
         return {
             "workers": self._q.workers(),
+            "jobs": self._q.jobs(100),
             "stats": self._q.stats(),
             "windows_reports": reports,
             "exe": self._exe_status(),
@@ -335,6 +336,59 @@ class Desktop:
         lifetime.write_private(path, [])
         self._seen_reports.clear()
         return "已清空节点异常反馈记录。"
+
+    @_operation
+    def cancel_job(self, job_id):
+        clean = str(job_id or "").strip()
+        job = self._q.cancel_admin(clean)
+        return f"已取消任务「{job['name']}」（{clean[:8]}）。"
+
+    @_operation
+    def retry_job(self, job_id):
+        clean = str(job_id or "").strip()
+        job = self._q.retry_admin(clean)
+        return f"已重新入队任务「{job['name']}」（{clean[:8]}），等待主控分配空闲节点。"
+
+    @_operation
+    def purge_jobs(self, scope="failed"):
+        count, freed = self._q.purge_jobs(scope)
+        if not count:
+            return "没有可清理的历史任务或残留文件。"
+        label = "全部已完成/失败历史任务" if scope == "all_done" else "失败与已取消任务"
+        return f"已清理 {count} 项{label}，释放主控存储 {freed / (1024 * 1024):.1f} MB。"
+
+    @_operation
+    def set_storage_policy(self, auto_cleanup=True, threshold_gib=32.0):
+        policy = self._q.save_storage_policy(auto_cleanup=bool(auto_cleanup), threshold_gib=float(threshold_gib))
+        removed, freed = self._q.auto_cleanup_if_needed(force_recent=True) if policy["auto_cleanup"] else (0, 0)
+        extra = f"（已立即自动清理 {removed} 项，释放 {freed / (1024 * 1024):.1f} MB）" if removed else ""
+        if policy["auto_cleanup"]:
+            return f"已启用主控自动清理：超过 {policy['threshold_gib']:g} GB 时自动清理旧任务{extra}。"
+        return "已关闭主控按阈值自动清理（队列达到总上限时仍会保护性淘汰旧任务）。"
+
+    @_operation
+    def submit_sample(self):
+        """Submit the built-in sample scene directly from the master console to verify GPU rendering."""
+        sample = ROOT / "试跑素材" / "样片.blend"
+        if not sample.is_file():
+            raise ValueError("未找到内置试跑样片文件。")
+        online = [w for w in self._q.workers() if w["online"] and not w["paused"]]
+        if not online:
+            raise ValueError("当前没有在线且未暂停的渲染节点，请先确认子电脑已上线。")
+        staged = self._q.files / (f"sample-{int(time.time() * 1000)}.part")
+        try:
+            shutil.copy2(sample, staged)
+            job = self._q.submit(
+                "local",
+                "主控试渲-样片.blend",
+                "blender",
+                "auto",
+                {"frame": 1, "frame_end": 1, "samples": 4, "engine": "cycles"},
+                staged,
+            )
+            return f"已下发试渲任务「{job['name']}」（{job['id'][:8]}），主控将自动分配给空闲 GPU 节点。"
+        finally:
+            staged.unlink(missing_ok=True)
 
     @_operation
     def copy_text(self, text, label="内容"):

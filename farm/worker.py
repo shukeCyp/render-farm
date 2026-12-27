@@ -260,11 +260,30 @@ def _platform_tag() -> str:
     return "linux"
 
 
+def _configure_windows_runtime() -> None:
+    """Prevent Windows idle sleep and console QuickEdit freezes from dropping worker heartbeats."""
+    if sys.platform != "win32":
+        return
+    with contextlib.suppress(Exception):
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+        kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)
+        # Disable QuickEdit mode on stdin handle so accidental clicks don't freeze the worker.
+        handle = kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if handle and kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            new_mode = (mode.value & ~0x0040) | 0x0080  # clear ENABLE_QUICK_EDIT_MODE, set EXTENDED_FLAGS
+            kernel32.SetConsoleMode(handle, new_mode)
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         if stream and hasattr(stream, "reconfigure"):
             with contextlib.suppress(OSError, ValueError):
                 stream.reconfigure(encoding="utf-8", errors="replace")
+    _configure_windows_runtime()
     parser = argparse.ArgumentParser(description="启动渲染节点，每张物理卡使用一个独立节点密钥")
     parser.add_argument("--url", required=True)
     parser.add_argument("--key-file", required=True, type=Path)

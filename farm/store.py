@@ -16,8 +16,9 @@ GIB = 1024**3
 LEASE = 90
 MAX_TRIES = 3
 MAX_ACTIVE = 5
-MAX_STORAGE = 32 * GIB
+MAX_STORAGE = max(4, int(os.getenv("FARM_MAX_STORAGE_GIB", "64"))) * GIB
 RETENTION = 72 * 3600
+EVICT_GRACE = 600  # Keep freshly finished results at least 10 minutes before LRU eviction.
 
 
 def digest(token):
@@ -158,11 +159,39 @@ class Queue:
                 ):
                     path.unlink(missing_ok=True)
 
-    @staticmethod
-    def space(db, size, *, incoming=False):
+    def space(self, db, size, *, incoming=False):
         used = db.execute("SELECT COALESCE(SUM(input_bytes+result_bytes),0) FROM jobs").fetchone()[0]
         # Leave room for at least one maximum-size result on normal deployments.
         reserve = min(2 * GIB, MAX_STORAGE // 8) if incoming else 0
+        if used + size + reserve <= MAX_STORAGE:
+            return
+        # Automatically evict oldest completed/failed/cancelled jobs (never queued/running)
+        # to reclaim storage before rejecting uploads with HTTP 507.
+        cutoff = time.time() - EVICT_GRACE
+        evicted_ids = []
+        for query, params in (
+            (
+                """SELECT id, input_bytes + result_bytes AS total FROM jobs
+                WHERE status IN ('failed','cancelled') ORDER BY updated_at ASC""",
+                (),
+            ),
+            (
+                """SELECT id, input_bytes + result_bytes AS total FROM jobs
+                WHERE status='succeeded' AND updated_at<? ORDER BY updated_at ASC""",
+                (cutoff,),
+            ),
+        ):
+            if used + size + reserve <= MAX_STORAGE:
+                break
+            for row in db.execute(query, params).fetchall():
+                db.execute("DELETE FROM jobs WHERE id=?", (row["id"],))
+                evicted_ids.append(row["id"])
+                used -= row["total"]
+                if used + size + reserve <= MAX_STORAGE:
+                    break
+        for job_id in evicted_ids:
+            for suffix in (".src", ".out"):
+                (self.files / (job_id + suffix)).unlink(missing_ok=True)
         if used + size + reserve > MAX_STORAGE:
             raise HTTPException(507, "队列存储已满，请联系管理员")
 

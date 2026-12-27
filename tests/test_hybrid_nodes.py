@@ -569,3 +569,31 @@ def test_whole_shot_sequence_render_validation_and_zip_output(tmp_path, monkeypa
         dl = client.get(f"/v1/jobs/{jid}/result")
         assert dl.status_code == 200
         assert ".zip" in dl.headers["content-disposition"]
+
+
+def test_storage_lru_eviction_prevents_507_on_old_finished_jobs(tmp_path, monkeypatch):
+    from farm import store
+
+    monkeypatch.setattr(store, "MAX_STORAGE", 64)
+    monkeypatch.setattr(store, "EVICT_GRACE", 60)
+    q = store.Queue(tmp_path)
+
+    # Create an old succeeded job occupying 40 bytes (20 src + 20 out)
+    p1 = tmp_path / "p1.part"
+    p1.write_bytes(b"x" * 20)
+    j1 = q.submit("local", "old.blend", "blender", "LOCAL", {"all_frames": True}, p1)
+    claimed = q.claim("w1", "LOCAL", ["blender"])
+    out1 = tmp_path / "out1.part"
+    out1.write_bytes(b"y" * 20)
+    q.finish("w1", claimed["id"], claimed["lease"], part=out1)
+    with q.db() as db:
+        db.execute("UPDATE jobs SET updated_at=? WHERE id=?", (1_000_000.0, j1["id"]))
+
+    # Submitting a new 30-byte job would exceed 64 bytes, so the old finished job is auto-evicted.
+    p2 = tmp_path / "p2.part"
+    p2.write_bytes(b"z" * 30)
+    j2 = q.submit("local", "new.blend", "blender", "LOCAL", {"all_frames": True}, p2)
+    assert j2["status"] == "queued"
+    assert not (q.files / (j1["id"] + ".src")).exists()
+    assert not (q.files / (j1["id"] + ".out")).exists()
+    assert (q.files / (j2["id"] + ".src")).exists()

@@ -140,6 +140,12 @@ def _binary(name: str) -> str:
     return os.path.abspath(binary)
 
 
+def _no_window_kwargs() -> dict:
+    if sys.platform == "win32":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {}
+
+
 def detect_nvidia_gpu(device: int = 0) -> str:
     """Return the local NVIDIA GPU model name for the given device index, or empty string."""
     try:
@@ -152,6 +158,7 @@ def detect_nvidia_gpu(device: int = 0) -> str:
             text=True,
             errors="replace",
             timeout=10,
+            **_no_window_kwargs(),
         )
     except (OSError, RuntimeError, subprocess.SubprocessError):
         return ""
@@ -234,6 +241,7 @@ def _run(argv: list[str], work: Path, *, capture: bool = False) -> str:
             stderr=subprocess.STDOUT if blender else None,
             text=True,
             errors="replace",
+            **_no_window_kwargs(),
         )
         if result.returncode:
             detail = "请查节点日志"

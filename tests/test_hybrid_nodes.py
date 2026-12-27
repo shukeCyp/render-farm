@@ -341,6 +341,30 @@ def test_windows_updater_script_and_clean_pyinstaller_env(tmp_path, monkeypatch)
     assert "//" not in script
 
 
+def test_windows_node_gui_line_parser_and_timer():
+    from windows import node_gui
+
+    assert node_gui.format_duration(0) == "00:00"
+    assert node_gui.format_duration(75) == "01:15"
+    assert node_gui.format_duration(3665) == "1:01:05"
+    assert node_gui.parse_worker_line("就绪 · PC1 · RTX 4060 · LOCAL") == {"status": "idle", "job": ""}
+    assert node_gui.parse_worker_line("开始 abcd1234 · blender · LOCAL") == {
+        "status": "rendering",
+        "job": "abcd1234 · blender · LOCAL",
+    }
+    assert node_gui.parse_worker_line("完成 abcd1234（用时 12.3s）") == {
+        "status": "idle",
+        "job": "",
+        "completed_inc": 1,
+    }
+    assert node_gui.parse_worker_line("收到主控指令：pause (12345678)") == {"status": "paused", "job": ""}
+    assert node_gui.parse_worker_line("收到主控指令：resume (12345678)") == {"status": "idle"}
+    assert node_gui.parse_worker_line("收到主控指令：update (12345678)") == {"status": "updating"}
+    assert node_gui.parse_worker_line("调度器连接异常（ConnectError），2s 后自动重连…") == {
+        "status": "reconnecting"
+    }
+
+
 def test_windows_launcher_helpers_and_url_validation(tmp_path, monkeypatch):
     from windows import run_worker
 

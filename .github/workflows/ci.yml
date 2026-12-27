@@ -19,7 +19,7 @@ jobs:
         run: uv sync --locked
 
       - name: Lint Python
-        run: uv run ruff check farm tests docs windows/run_worker.py
+        run: uv run ruff check farm tests docs windows/run_worker.py windows/node_gui.py
 
       - name: Check JavaScript syntax
         run: |

@@ -25,7 +25,7 @@ import httpx
 
 from .render import DEVICES, GIB, KINDS, LOCAL_GPU, _binary, detect_nvidia_gpu, is_sequence, validate
 
-WORKER_VERSION = "0.3.1"
+WORKER_VERSION = "0.3.2"
 IMAGE = "render-node:1"
 JOB_TIMEOUT = 2 * 3600
 CLEANUP_INTERVAL = 1800  # Periodic local work-dir sweep every 30 minutes when idle.
@@ -174,10 +174,15 @@ def _disk_free_gb(path: Path) -> float:
         return 0.0
 
 
+def _no_window_flag() -> int:
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+
+
 def _detect_blender_version(env: dict[str, str]) -> str:
     try:
         override = env.get("BLENDER_BIN", "")
         exe = override if (override and os.path.isfile(override)) else _binary("blender")
+        kwargs = {"creationflags": _no_window_flag()} if sys.platform == "win32" else {}
         res = subprocess.run(
             [exe, "--version"],
             capture_output=True,
@@ -186,6 +191,7 @@ def _detect_blender_version(env: dict[str, str]) -> str:
             stdin=subprocess.DEVNULL,
             timeout=15,
             check=False,
+            **kwargs,
         )
         first = (res.stdout or "").splitlines()
         return first[0].strip()[:120] if first else ""
@@ -206,6 +212,7 @@ def _kill_tree(proc, container, use_docker):
                 timeout=12,
                 capture_output=True,
                 check=False,
+                creationflags=_no_window_flag(),
             )
         with contextlib.suppress(OSError):
             proc.kill()
@@ -221,7 +228,9 @@ def render_one(args, job, directory, lost):
     cmd = command(args, job["kind"], directory, job, name)
     kwargs = {"stdin": subprocess.DEVNULL, "env": _worker_env(args)}
     if sys.platform == "win32":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | _no_window_flag()
+        )
     else:
         kwargs["start_new_session"] = True
     proc = subprocess.Popen(cmd, **kwargs)
@@ -461,7 +470,7 @@ def _perform_self_update(client: httpx.Client, work_root: Path) -> tuple[bool, s
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
         return True, f"已验证新版 EXE（v{info.get('version', '?')}），正在重启更新"
@@ -558,10 +567,16 @@ def main():
             print("Blender:", _binary("blender"), flush=True)
     probe_kinds = ("blender",) if args.blender_only else KINDS
     kinds = []
+    probe_kwargs = {"creationflags": _no_window_flag()} if sys.platform == "win32" else {}
     for kind in probe_kinds:
         try:
             probe = subprocess.run(
-                command(args, kind), timeout=120, stdin=subprocess.DEVNULL, check=False, env=env
+                command(args, kind),
+                timeout=120,
+                stdin=subprocess.DEVNULL,
+                check=False,
+                env=env,
+                **probe_kwargs,
             )
             if probe.returncode == 0:
                 kinds.append(kind)

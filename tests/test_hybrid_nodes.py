@@ -313,6 +313,34 @@ def test_local_directory_auto_cleanup(tmp_path):
     assert (work / "keep.txt").exists()
 
 
+def test_windows_updater_script_and_clean_pyinstaller_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "_MEIPASS", "/tmp/_MEI99999", raising=False)
+    cleaned = worker._clean_pyinstaller_env(
+        {
+            "PATH": "/tmp/_MEI99999:/usr/bin",
+            "_PYI_APPLICATION_HOME_DIR": "/tmp/_MEI99999",
+            "_PYI_PARENT_PROCESS_LEVEL": "1",
+            "_MEIPASS2": "/tmp/_MEI99999",
+            "KEEP_ME": "ok",
+        }
+    )
+    assert cleaned["KEEP_ME"] == "ok"
+    assert "_PYI_APPLICATION_HOME_DIR" not in cleaned
+    assert "_PYI_PARENT_PROCESS_LEVEL" not in cleaned
+    assert "_MEIPASS2" not in cleaned
+    assert "/tmp/_MEI99999" not in cleaned["PATH"]
+
+    staged = tmp_path / "update-1234.exe"
+    target = tmp_path / "render-node.exe"
+    script = worker._build_windows_updater_script(staged, target)
+    assert "\r\n" in script
+    assert "chcp 65001 >nul" in script
+    assert f'move /Y "{staged}" "{target}"' in script
+    assert f'start "" /D "{tmp_path}" "{target}"' in script
+    assert '\\"' not in script
+    assert "//" not in script
+
+
 def test_windows_launcher_helpers_and_url_validation(tmp_path, monkeypatch):
     from windows import run_worker
 

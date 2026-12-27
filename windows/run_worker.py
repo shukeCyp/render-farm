@@ -171,10 +171,13 @@ def _install_self_and_autostart(*, disable: bool = False) -> tuple[Path | None, 
     ) as k:
         winreg.SetValueEx(k, value_name, 0, winreg.REG_SZ, f'"{exe_for_boot}"')
     if copied and target.is_file():
+        from farm.worker import _clean_pyinstaller_env
+
         with contextlib.suppress(OSError):
             subprocess.Popen(
                 [str(target), *sys.argv[1:]],
                 cwd=INSTALL_DIR,
+                env=_clean_pyinstaller_env(),
                 creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
             )
             return target, True
@@ -550,11 +553,13 @@ def main() -> int:
     print("节点已接入主控远程托管（支持自动重连、自动清理与主控远程启停/更新）。\n", flush=True)
 
     # 6. Auto-restarting resilient supervisor loop
+    from farm.worker import _clean_pyinstaller_env
+
     restart_delay = 5
     while True:
         if FROZEN:
             argv = [sys.executable, "--run-worker", *worker_args]
-            env = dict(os.environ)
+            env = _clean_pyinstaller_env()
         else:
             argv = [sys.executable, "-P", "-m", "farm.worker", *worker_args]
             env = dict(os.environ, PYTHONPATH=str(ROOT))

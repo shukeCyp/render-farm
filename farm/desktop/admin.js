@@ -94,7 +94,6 @@
   let logQuery = "";
   let nodeSig = "";
   let taskSig = "";
-  let ovTaskSig = "";
   let liveSig = "";
   let logSig = "";
   let modalCred = null;
@@ -128,7 +127,7 @@
     $("collapse").setAttribute("aria-label", folded ? "展开侧栏" : "收起侧栏");
   };
   $("connection").onclick = () => view("agent");
-  $("kpi-jobs-card").onclick = $("live-to-tasks").onclick = $("ov-more-tasks").onclick = () => view("tasks");
+  $("kpi-jobs-card").onclick = $("live-to-tasks").onclick = () => view("tasks");
   $("latest").onclick = () => {
     $("log-list").scrollTop = $("log-list").scrollHeight;
   };
@@ -309,10 +308,8 @@
     if ($("storage-modal").open) renderStorageModal();
   }
 
-  $("ov-purge-failed").onclick = $("tasks-purge-failed").onclick = $("st-purge-failed").onclick = () =>
-    purge("failed");
-  $("ov-purge-all").onclick = $("tasks-purge-all").onclick = $("st-purge-all").onclick = () =>
-    purge("all_done");
+  $("tasks-purge-failed").onclick = $("st-purge-failed").onclick = () => purge("failed");
+  $("tasks-purge-all").onclick = $("st-purge-all").onclick = () => purge("all_done");
   $("st-clean-workers").onclick = () => controlAll("cleanup");
   $("sample-btn").onclick = $("tasks-sample-btn").onclick = () => perform("submit_sample");
 
@@ -777,22 +774,6 @@
   function renderTasks(force = false) {
     const jobs = state.jobs || [];
 
-    // Overview compact task list (top 12 tasks)
-    const topJobs = jobs.slice(0, 12);
-    $("overview-task-summary").textContent =
-      "共 " +
-      jobs.length +
-      " 条近期任务 · 运行中 " +
-      jobs.filter((j) => j.status === "running").length +
-      " · 排队 " +
-      jobs.filter((j) => j.status === "queued").length;
-    $("ov-no-tasks").hidden = topJobs.length > 0;
-    const ovSig = JSON.stringify([topJobs.map((j) => [j.id, j.status, j.worker, j.result_bytes, j.error]), locked()]);
-    if (force || ovSig !== ovTaskSig) {
-      ovTaskSig = ovSig;
-      $("overview-tasks-body").replaceChildren(...topJobs.map(buildTaskRow));
-    }
-
     // Full Tasks tab
     const counts = {
       all: jobs.length,
@@ -920,8 +901,6 @@
     $("sample-btn").disabled = busy || !onlineCount;
     $("tasks-sample-btn").disabled = busy || !onlineCount;
     $("open-storage-btn").disabled = busy;
-    $("ov-purge-failed").disabled = busy;
-    $("ov-purge-all").disabled = busy;
     $("tasks-purge-failed").disabled = busy;
     $("tasks-purge-all").disabled = busy;
     $("lan-banner-start").disabled = busy;

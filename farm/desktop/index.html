@@ -35,12 +35,12 @@
 
   <div class="group">主控监控</div>
   <nav>
-    <button data-page="nodes" class="active" title="集群总览：正在渲染、节点与任务">
+    <button data-page="nodes" class="active" title="渲染节点与正在渲染看板">
       <svg><use href="#monitor"/></svg>
-      <span>集群总览</span>
+      <span>渲染节点</span>
       <small id="node-count" title="在线节点 / 总节点">0 / 0</small>
     </button>
-    <button data-page="tasks" title="完整任务列表与渲染耗时">
+    <button data-page="tasks" title="主控任务列表与渲染耗时">
       <svg><use href="#list"/></svg>
       <span>任务列表</span>
       <small id="task-count" title="运行中 + 排队中">0</small>
@@ -89,7 +89,7 @@
     </button>
     <span class="crumb">Blender</span>
     <span class="slash">/</span>
-    <b id="current">集群总览</b>
+    <b id="current">渲染节点</b>
     <div class="stretch"></div>
     <span id="exe-pill" class="exe-pill">检测安装包…</span>
     <button id="sample-btn" title="向空闲 GPU 下发内置 4 采样样片，检验节点实际渲染链路">
@@ -206,40 +206,6 @@
             <button class="primary sm" id="empty-add-btn">查看接入方法</button>
             <button class="sm" id="empty-copy-url">复制下载页网址</button>
           </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 嵌入式最近任务列表（实时展示当前渲染、排队、历史与耗时） -->
-    <div class="panel-block">
-      <div class="block-head">
-        <div>
-          <h2>主控任务队列（实时状态与耗时）</h2>
-          <span class="helper" id="overview-task-summary">显示最近任务，运行中与排队任务置顶</span>
-        </div>
-        <div class="toolbar-actions">
-          <button type="button" class="sm" id="ov-purge-failed">清理失败/取消</button>
-          <button type="button" class="danger sm" id="ov-purge-all">手动全部清理</button>
-          <button type="button" class="sm" id="ov-more-tasks">完整列表 →</button>
-        </div>
-      </div>
-      <div class="table-card auto-h">
-        <table>
-          <thead>
-            <tr>
-              <th class="col-t-name">镜头 / 渲染参数</th>
-              <th class="col-t-node">执行节点</th>
-              <th class="col-t-status">状态</th>
-              <th class="col-t-dur">渲染耗时 / 排队</th>
-              <th class="col-t-time">提交 / 完成</th>
-              <th class="col-t-ops">操作</th>
-            </tr>
-          </thead>
-          <tbody id="overview-tasks-body"></tbody>
-        </table>
-        <div class="empty-state compact-empty" id="ov-no-tasks" hidden>
-          <h3>暂无任务记录</h3>
-          <p>局域网任意电脑提交 `.blend` 镜头或点击右上角「试渲检验」后，进度与耗时将实时显示在这里。</p>
         </div>
       </div>
     </div>

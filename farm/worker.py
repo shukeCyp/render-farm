@@ -25,7 +25,7 @@ import httpx
 
 from .render import DEVICES, GIB, KINDS, LOCAL_GPU, _binary, detect_nvidia_gpu, is_sequence, validate
 
-WORKER_VERSION = "0.3.0"
+WORKER_VERSION = "0.3.1"
 IMAGE = "render-node:1"
 JOB_TIMEOUT = 2 * 3600
 CLEANUP_INTERVAL = 1800  # Periodic local work-dir sweep every 30 minutes when idle.
@@ -133,7 +133,7 @@ def cleanup_local_storage(
         for entry in list(work_root.iterdir()):
             if not (
                 entry.name.startswith(("job-", "tmp", "update-"))
-                or entry.suffix in {".tmp", ".part", ".zip"}
+                or entry.suffix in {".tmp", ".part", ".zip", ".cmd"}
             ):
                 continue
             try:
@@ -379,6 +379,50 @@ def _configure_windows_runtime() -> None:
             kernel32.SetConsoleMode(handle, new_mode)
 
 
+def _clean_pyinstaller_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Strip PyInstaller bootloader env vars so relaunched onefile EXEs unpack cleanly."""
+    env = dict(os.environ if base_env is None else base_env)
+    for k in list(env):
+        upper = k.upper()
+        if upper.startswith(("_PYI_", "_MEIPASS")):
+            env.pop(k, None)
+    meipass = getattr(sys, "_MEIPASS", "")
+    if meipass and "PATH" in env:
+        parts = [p for p in env["PATH"].split(os.pathsep) if p and os.path.normcase(p) != os.path.normcase(meipass)]
+        env["PATH"] = os.pathsep.join(parts)
+    return env
+
+
+def _win_plain_path(path: Path) -> str:
+    return os.path.abspath(str(path)).removeprefix("\\\\?\\")
+
+
+def _build_windows_updater_script(staged: Path, target_exe: Path) -> str:
+    staged_s = _win_plain_path(staged)
+    target_s = _win_plain_path(target_exe)
+    target_dir = _win_plain_path(target_exe.parent)
+    lines = [
+        "@echo off",
+        "chcp 65001 >nul",
+        f'cd /d "{target_dir}"',
+        "ping -n 3 127.0.0.1 >nul",
+        "set tries=0",
+        ":retry",
+        f'move /Y "{staged_s}" "{target_s}" >nul 2>&1',
+        "if errorlevel 1 (",
+        "  set /a tries+=1",
+        "  if %tries% GEQ 4 taskkill /F /IM render-node.exe >nul 2>&1",
+        "  if %tries% LSS 15 (",
+        "    ping -n 2 127.0.0.1 >nul",
+        "    goto retry",
+        "  )",
+        ")",
+        f'start "" /D "{target_dir}" "{target_s}"',
+        'del /f /q "%~f0" >nul 2>&1',
+    ]
+    return "\r\n".join(lines) + "\r\n"
+
+
 def _perform_self_update(client: httpx.Client, work_root: Path) -> tuple[bool, str]:
     """Download latest render-node.exe from coordinator, verify SHA-256, and schedule swap+relaunch."""
     if not getattr(sys, "frozen", False) or sys.platform != "win32":
@@ -388,8 +432,10 @@ def _perform_self_update(client: httpx.Client, work_root: Path) -> tuple[bool, s
         if not info.get("available") or not info.get("sha256"):
             return False, "主控机尚未缓存新版 render-node.exe"
         expected_sha = str(info["sha256"]).lower()
-        current_exe = Path(sys.executable).resolve()
-        staged = work_root / f"update-{secrets.token_hex(4)}.exe"
+        current_exe = Path(_win_plain_path(Path(sys.executable)))
+        work_root.mkdir(parents=True, exist_ok=True)
+        token = secrets.token_hex(4)
+        staged = work_root / f"update-{token}.exe"
         h = hashlib.sha256()
         with client.stream("GET", "/windows/render-node.exe", timeout=180) as r, staged.open("wb") as f:
             r.raise_for_status()
@@ -404,19 +450,14 @@ def _perform_self_update(client: httpx.Client, work_root: Path) -> tuple[bool, s
         if h.hexdigest().lower() != expected_sha:
             staged.unlink(missing_ok=True)
             return False, "下载的 render-node.exe SHA-256 校验失败"
-        # Schedule atomic swap once both worker child and supervisor exit.
-        pid = os.getpid()
-        ppid = os.getppid()
-        kill_parent = f"taskkill /F /PID {ppid} >nul 2>&1 & " if ppid > 0 else ""
-        updater = (
-            f"ping -n 3 127.0.0.1 >nul & "
-            f"taskkill /F /PID {pid} >nul 2>&1 & "
-            f"{kill_parent}"
-            f'(move /Y "{staged}" "{current_exe}" >nul || (ping -n 3 127.0.0.1 >nul & move /Y "{staged}" "{current_exe}" >nul)) & '
-            f'start "" "{current_exe}"'
-        )
+        # Write a dedicated .cmd file to avoid Windows subprocess quote-escaping bugs,
+        # and launch with cleaned PyInstaller env vars so the relaunched onefile EXE unpacks cleanly.
+        updater_cmd = work_root / f"update-{token}.cmd"
+        updater_cmd.write_text(_build_windows_updater_script(staged, current_exe), encoding="utf-8")
         subprocess.Popen(
-            ["cmd", "/c", updater],
+            ["cmd.exe", "/c", _win_plain_path(updater_cmd)],
+            cwd=_win_plain_path(current_exe.parent),
+            env=_clean_pyinstaller_env(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

@@ -47,26 +47,40 @@ def test_lan_no_credentials_and_no_cloud_management(app, tmp_path, monkeypatch):
         assert (
             client.post(
                 "/v1/jobs",
-                params={"name": "sample.blend", "gpu": "L4", "engine": "cycles", "frame": 3},
+                params={"name": "sample.blend", "engine": "cycles", "frame": 3},
                 content=sample.content,
                 headers={**SEND, "Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"},
             ).status_code
             == 422
         )
+        # Callers cannot pick specific GPUs or nodes; coordinator exclusively controls scheduling.
+        for bad_sched in (
+            {"name": "sample.blend", "gpu": "LOCAL", "frame": 1, "frame_end": 3},
+            {"name": "sample.blend", "gpu": "CPU", "frame": 1, "frame_end": 3},
+            {"name": "sample.blend", "node": "win-1"},
+            {"name": "sample.blend", "worker": "win-1"},
+            {"name": "sample.blend", "priority": "high"},
+        ):
+            assert (
+                client.post(
+                    "/v1/jobs",
+                    params=bad_sched,
+                    content=sample.content,
+                    headers={**SEND, "Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"},
+                ).status_code
+                == 422
+            )
         response = client.post(
             "/v1/jobs",
-            params={"name": "sample.blend", "gpu": "L4", "engine": "cycles", "frame": 1, "frame_end": 3},
+            params={"name": "sample.blend", "engine": "cycles", "frame": 1, "frame_end": 3},
             content=sample.content,
             headers={**SEND, "Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"},
         )
         assert response.status_code == 202, response.text
         ident = response.json()["id"]
+        assert response.json()["gpu"] == "auto"
         assert response.json()["options"]["frame"] == 1
         assert response.json()["options"]["frame_end"] == 3
-        assert (
-            client.post("/v1/jobs?name=sample.blend&gpu=CPU", headers=SEND, content=b"data").status_code
-            == 422
-        )
         (tmp_path / "docs").mkdir()
         (tmp_path / "docs" / "Agent内网.md").write_text("GET {{BASE}}/v1/pool POST {{BASE}}/v1/jobs")
         monkeypatch.setattr(api, "ROOT", tmp_path)
@@ -78,7 +92,7 @@ def test_lan_no_credentials_and_no_cloud_management(app, tmp_path, monkeypatch):
 
     with TestClient(app, base_url=LOCAL, client=("127.0.0.1", 44000)) as client:
         assert client.get("/v1/jobs").json()[0]["id"] == ident
-        assert client.get("/v1/jobs/" + ident).json()["gpu"] == "L4"
+        assert client.get("/v1/jobs/" + ident).json()["gpu"] == "auto"
         assert client.delete("/v1/jobs/" + ident, headers={"Origin": LOCAL}).json()["status"] == "cancelled"
 
 

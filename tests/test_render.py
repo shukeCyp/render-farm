@@ -48,12 +48,12 @@ def test_path_safety(tmp_path):
 
 def test_nvenc_no_fallback(tmp_path, monkeypatch):
     monkeypatch.setattr(renderer, "_binary", lambda name: name)
-    monkeypatch.setattr(renderer, "_run", lambda *args, **kwargs: "NVIDIA L40S\n")
-    with pytest.raises(RuntimeError, match="L4"):
-        renderer.check("ffmpeg", "L4")
-    monkeypatch.setattr(renderer, "_run", lambda *args, **kwargs: "Tesla T4\n")
-    renderer._verify_gpu("T4", tmp_path)
-    cmd = renderer._ffmpeg("T4", tmp_path / "input.mov", tmp_path / "output.mp4", 720)
+    monkeypatch.setattr(renderer, "_run", lambda *args, **kwargs: "No devices were found\n")
+    with pytest.raises(RuntimeError, match="NVIDIA"):
+        renderer.check("ffmpeg", "LOCAL")
+    monkeypatch.setattr(renderer, "_run", lambda *args, **kwargs: "NVIDIA GeForce RTX 4060\n")
+    renderer._verify_gpu("LOCAL", tmp_path)
+    cmd = renderer._ffmpeg("LOCAL", tmp_path / "input.mov", tmp_path / "output.mp4", 720)
     assert "h264_nvenc" in cmd and "libx264" not in cmd
     assert cmd[cmd.index("-protocol_whitelist") + 1] == "file"
     assert cmd[cmd.index("-f") + 1] == "mov"
@@ -162,7 +162,7 @@ def test_real_blender(tmp_path):
 )
 def test_reject_scene_overrides(options):
     with pytest.raises(ValueError):
-        renderer.validate("blender", options, "L4")
+        renderer.validate("blender", options, "LOCAL")
 
 
 def test_cuda_selection_and_safe_parameter_transfer(monkeypatch, tmp_path):
@@ -179,9 +179,9 @@ def test_cuda_selection_and_safe_parameter_transfer(monkeypatch, tmp_path):
         "transparent": False,
         "scale": 50,
     }
-    renderer.validate("blender", opts, "T4")
-    cmd = renderer._blender("T4", tmp_path / "scene.blend", tmp_path / "out.png", opts)
-    assert cmd[cmd.index("--cycles-device") + 1] == "CUDA"
+    renderer.validate("blender", opts, "LOCAL")
+    cmd = renderer._blender("LOCAL", tmp_path / "scene.blend", tmp_path / "out.png", opts)
+    assert "--cycles-device" not in cmd
     assert opts["camera"] not in cmd[cmd.index("--python-expr") + 1]
     assert json.loads(cmd[cmd.index("--") + 4]) == opts
 
@@ -189,7 +189,7 @@ def test_cuda_selection_and_safe_parameter_transfer(monkeypatch, tmp_path):
 @pytest.mark.parametrize(("engine", "samples"), [("workbench", 5), ("eevee", 64)])
 def test_graphics_engine_requires_gpu(engine, samples):
     opts = {"engine": engine, "samples": samples}
-    renderer.validate("blender", opts, "T4")
+    renderer.validate("blender", opts, "LOCAL")
     with pytest.raises(ValueError, match="GPU"):
         renderer.validate("blender", opts, "CPU")
 
@@ -264,9 +264,10 @@ def _mock_scene(monkeypatch, options):
         display=SimpleNamespace(),
         cycles=SimpleNamespace(),
     )
-    cuda = SimpleNamespace(type="CUDA", name="NVIDIA L4", use=False)
+    cuda = SimpleNamespace(type="CUDA", name="NVIDIA GeForce RTX 4060", use=False)
     cpu = SimpleNamespace(type="CPU", name="CPU", use=True)
     prefs = SimpleNamespace(
+        compute_device_type="NONE",
         devices=[cuda, cpu],
         refresh_devices=lambda: None,
         has_active_device=lambda: cuda.use,
@@ -276,33 +277,30 @@ def _mock_scene(monkeypatch, options):
     monkeypatch.setitem(
         sys.modules, "bpy", SimpleNamespace(context=SimpleNamespace(scene=scene, preferences=preferences))
     )
-    monkeypatch.setattr(sys, "argv", ["blender", "--", "L4", "", "out.png", json.dumps(options), "normal"])
+    monkeypatch.setattr(sys, "argv", ["blender", "--", "LOCAL", "", "out.png", json.dumps(options), "normal"])
     return scene, prefs
 
 
-def test_cuda_no_fallback_or_wrong_model(monkeypatch):
+def test_cuda_no_fallback_when_gpu_missing(monkeypatch):
     scene, prefs = _mock_scene(monkeypatch, {"engine": "cycles"})
     _invoke_embedded_script()
     assert scene.cycles.device == "GPU"
     assert prefs.devices[0].use and not prefs.devices[1].use
-    prefs.devices[0].name = "NVIDIA L40S"
-    with pytest.raises(RuntimeError, match="unavailable"):
-        _invoke_embedded_script()
     prefs.devices.pop(0)
-    with pytest.raises(RuntimeError, match="unavailable"):
+    with pytest.raises(RuntimeError, match="No NVIDIA OptiX/CUDA GPU available"):
         _invoke_embedded_script()
 
 
 @pytest.mark.parametrize("engine", ["workbench", "eevee"])
-def test_headless_renderer_preflight_verifies_vendor_and_card(monkeypatch, engine):
+def test_headless_renderer_preflight_verifies_vendor(monkeypatch, engine):
     scene, _ = _mock_scene(monkeypatch, {"engine": engine, "samples": 8})
     platform = SimpleNamespace(vendor_get=lambda: "Mesa", renderer_get=lambda: "llvmpipe")
     graphics = SimpleNamespace(platform=platform, init=lambda: None)
     monkeypatch.setitem(sys.modules, "gpu", graphics)
-    with pytest.raises(RuntimeError, match="NVIDIA L4"):
+    with pytest.raises(RuntimeError, match="NVIDIA"):
         _invoke_embedded_script()
     platform.vendor_get = lambda: "NVIDIA Corporation"
-    platform.renderer_get = lambda: "NVIDIA L4/PCIe/SSE2"
+    platform.renderer_get = lambda: "NVIDIA GeForce RTX 4060/PCIe/SSE2"
     _invoke_embedded_script()
     if engine == "workbench":
         assert scene.render.engine == "BLENDER_WORKBENCH"
@@ -310,19 +308,3 @@ def test_headless_renderer_preflight_verifies_vendor_and_card(monkeypatch, engin
     else:
         assert scene.render.engine == "BLENDER_EEVEE"
         assert scene.eevee.taa_render_samples == 8
-
-
-@pytest.mark.parametrize(
-    ("gpu", "name"),
-    [
-        ("G4", "NVIDIA RTX PRO 6000 Blackwell Server Edition"),
-        ("A100", "NVIDIA A100-SXM4-40GB"),
-        ("H100", "NVIDIA H100 80GB HBM3"),
-    ],
-)
-def test_extended_gpu_names(monkeypatch, tmp_path, gpu, name):
-    monkeypatch.setattr(renderer, "_binary", lambda s: s)
-    monkeypatch.setattr(renderer, "_run", lambda *a, **kw: name)
-    renderer._verify_gpu(gpu, tmp_path)
-    with pytest.raises(RuntimeError):
-        renderer._verify_gpu("T4", tmp_path)

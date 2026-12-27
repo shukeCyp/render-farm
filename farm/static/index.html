@@ -24,7 +24,7 @@
       <h1><svg class="icon" aria-hidden="true"><use href="#stack"/></svg>渲染农场</h1>
       <span class="divider"></span>
       <span class="subtitle">渲染控制台</span>
-      <a href="/windows">Windows 节点配置</a>
+      <a href="/windows">下载 Windows 节点</a>
       <a href="/docs" target="_blank" rel="noopener noreferrer">API 文档<svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
       <button id="disconnect" class="quiet" hidden>断开连接</button>
     </div>
@@ -69,7 +69,7 @@
           <div><span id="idle-label">空闲节点</span><strong id="idle"></strong></div>
           <div>全场排队<strong id="queue"></strong></div>
         </div>
-        <p id="nodes"></p><p id="solo" hidden>仅供本人使用。执行时检查远端资源，取消本地任务后请核对 Colab 会话。</p>
+        <p id="nodes"></p><p id="solo" hidden>局域网私有 Windows 渲染集群 · 整镜头单进程连渲，支持主控统一远控。</p>
       </div>
     </section>
     <p class="alert" id="connection-error" role="alert" hidden></p>
@@ -89,15 +89,10 @@
               <span id="file-hint">已打包的 .blend · 最大 1 GiB</span>
             </label>
             <div class="fields">
-              <label>计算设备
+              <label id="gpu-field">计算设备
                 <select id="gpu">
                   <option value="auto">自动匹配 GPU</option>
-                  <option value="LOCAL">Windows / 本机 NVIDIA</option>
-                  <option value="L4">NVIDIA L4</option>
-                  <option value="T4">NVIDIA T4</option>
-                  <option value="G4">NVIDIA G4</option>
-                  <option value="A100">NVIDIA A100</option>
-                  <option value="H100">NVIDIA H100</option>
+                  <option value="LOCAL">Windows NVIDIA 显卡</option>
                   <option value="CPU">CPU</option>
                 </select>
               </label>

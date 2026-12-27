@@ -38,7 +38,7 @@
           "任务"
         ],
         "summary": "上传一个任务",
-        "description": "上传已打包的 .blend（最大 1 GiB），渲染单帧 PNG。个人桌面版只接受 Blender 任务。",
+        "description": "上传已打包的 .blend（最大 1 GiB），单进程整镜头或帧段连渲并打包 ZIP 返回。",
         "operationId": "submit_v1_jobs_post",
         "security": [
           {
@@ -81,17 +81,14 @@
               "enum": [
                 "auto",
                 "LOCAL",
-                "L4",
-                "T4",
-                "CPU",
-                "G4",
-                "A100",
-                "H100"
+                "CPU"
               ],
               "type": "string",
+              "description": "目标设备，auto 仅分配 GPU，本机试跑选 CPU",
               "default": "auto",
               "title": "Gpu"
-            }
+            },
+            "description": "目标设备，auto 仅分配 GPU，本机试跑选 CPU"
           },
           {
             "name": "engine",
@@ -254,11 +251,69 @@
               "type": "integer",
               "maximum": 1048574,
               "minimum": 1,
-              "description": "Blender 帧号",
+              "description": "Blender 帧号（连渲时为起始帧）",
               "default": 1,
               "title": "Frame"
             },
-            "description": "Blender 帧号"
+            "description": "Blender 帧号（连渲时为起始帧）"
+          },
+          {
+            "name": "frame_end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 1048574,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "连渲结束帧；设置后在同进程内连续渲染 frame..frame_end 并打包为 ZIP 返回",
+              "title": "Frame End"
+            },
+            "description": "连渲结束帧；设置后在同进程内连续渲染 frame..frame_end 并打包为 ZIP 返回"
+          },
+          {
+            "name": "frame_step",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 100,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "连渲帧步长（默认 1）",
+              "title": "Frame Step"
+            },
+            "description": "连渲帧步长（默认 1）"
+          },
+          {
+            "name": "all_frames",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "设为 true 时按场景自带起止帧在单进程内整镜头连渲并打包为 ZIP 返回（与 frame_end 互斥）",
+              "title": "All Frames"
+            },
+            "description": "设为 true 时按场景自带起止帧在单进程内整镜头连渲并打包为 ZIP 返回（与 frame_end 互斥）"
           },
           {
             "name": "samples",
@@ -488,7 +543,7 @@
         ],
         "responses": {
           "200": {
-            "description": "PNG 或 MP4 文件",
+            "description": "PNG、ZIP 或 MP4 文件",
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -564,11 +619,6 @@
             "enum": [
               "auto",
               "CPU",
-              "T4",
-              "L4",
-              "G4",
-              "A100",
-              "H100",
               "LOCAL"
             ],
             "title": "Gpu"
@@ -579,11 +629,6 @@
                 "type": "string",
                 "enum": [
                   "CPU",
-                  "T4",
-                  "L4",
-                  "G4",
-                  "A100",
-                  "H100",
                   "LOCAL"
                 ]
               },
@@ -666,11 +711,6 @@
             "type": "string",
             "enum": [
               "CPU",
-              "T4",
-              "L4",
-              "G4",
-              "A100",
-              "H100",
               "LOCAL"
             ],
             "title": "Gpu"

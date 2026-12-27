@@ -47,7 +47,7 @@ class MockFarm(BaseHTTPRequestHandler):
             data = {
                 "mode": "mine",
                 "queue": 1,
-                "nodes": [{"gpu": "T4", "busy": False}, {"gpu": "L4", "busy": True}],
+                "nodes": [{"gpu": "LOCAL", "busy": False}, {"gpu": "LOCAL", "busy": True}],
             }
         elif url == "/v1/check":
             assert self.headers.get_content_type() == "application/octet-stream"
@@ -135,7 +135,7 @@ def command(tmp_path):
 def test_pair_no_gpu_and_reuse(tmp_path, farm, command):
     response = command("pair", link=farm.link)
     assert response[0] == {"paired": True}
-    assert response[1]["cards"] == {"T4": {"bound": 1, "idle": 1}, "L4": {"bound": 1, "idle": 0}}
+    assert response[1]["cards"] == {"LOCAL": {"bound": 2, "idle": 1}}
     assert response[1]["gpu_job_submitted"] is False
     path = tmp_path / ".render-farm" / "agent.json"
     assert path.stat().st_mode & 0o777 == 0o600
@@ -161,7 +161,7 @@ def test_config_and_jobs(tmp_path, farm, command):
     source, dest = tmp_path / "案例.mp4", tmp_path / "output.mp4"
     source.write_bytes(b"sample")
     args = ["--config", path]
-    command(*args, "render", source, dest, "--gpu", "T4")
+    command(*args, "render", source, dest, "--gpu", "auto")
     assert dest.read_bytes() == RESULT
     command(*args, "render", source, dest, ok=False)
     assert farm.calls.count(("POST", "/v1/jobs", b"sample")) == 1
@@ -198,13 +198,13 @@ def test_blender_sample_only_when_explicit(tmp_path, farm, command):
     dest = tmp_path / "sample.png"
     farm.sample = (Path(__file__).resolve().parents[1] / "试跑素材" / "样片.blend").read_bytes()
     farm.delayed = True
-    result = command("sample", dest, "--gpu", "L4")
+    result = command("sample", dest, "--gpu", "auto")
     assert [r["status"] for r in result if "status" in r] == ["queued", "succeeded"]
     assert dest.read_bytes() == RESULT
     assert farm.params == [
         {
             "name": "sample.blend",
-            "gpu": "L4",
+            "gpu": "auto",
             "kind": "blender",
             "frame": "1",
             "samples": "2",
@@ -238,7 +238,7 @@ def test_blender_query_options(tmp_path, farm, command):
         source,
         tmp_path / "frame.png",
         "--gpu",
-        "T4",
+        "auto",
         "--width",
         "1920",
         "--height",
@@ -258,7 +258,7 @@ def test_blender_query_options(tmp_path, farm, command):
     )
     assert farm.params[0] == {
         "name": source.name,
-        "gpu": "T4",
+        "gpu": "auto",
         "kind": "blender",
         "engine": "cycles",
         "width": "1920",
@@ -308,8 +308,8 @@ def test_sample_without_matching_gpu(tmp_path):
     from unittest.mock import Mock
 
     client = Mock()
-    client.api.return_value = {"nodes": [{"gpu": "T4", "busy": False}]}
+    client.api.return_value = {"nodes": []}
     with pytest.raises(SystemExit, match="尚未接入"):
-        agent.sample(client, SimpleNamespace(dest=tmp_path / "sample.png", gpu="L4"))
+        agent.sample(client, SimpleNamespace(dest=tmp_path / "sample.png", gpu="auto"))
     client.api.assert_called_once_with("GET", "/v1/pool")
     client.request.assert_not_called()

@@ -1,11 +1,15 @@
-"""Outbound-only worker for Linux Docker and native Windows/Linux NVIDIA machines."""
+"""Outbound-only worker with remote control, auto-reconnect, and local directory auto-cleanup."""
+
+from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import ssl
@@ -21,8 +25,13 @@ import httpx
 
 from .render import DEVICES, GIB, KINDS, LOCAL_GPU, _binary, detect_nvidia_gpu, is_sequence, validate
 
+WORKER_VERSION = "0.3.0"
 IMAGE = "render-node:1"
 JOB_TIMEOUT = 2 * 3600
+CLEANUP_INTERVAL = 1800  # Periodic local work-dir sweep every 30 minutes when idle.
+RESTART_EXIT_CODE = 75
+UPDATE_EXIT_CODE = 76
+STOP_EXIT_CODE = 77
 
 
 def _is_native(args) -> bool:
@@ -95,6 +104,93 @@ def _worker_env(args) -> dict[str, str]:
     if getattr(args, "blender", None):
         env["BLENDER_BIN"] = str(Path(args.blender).expanduser().resolve())
     return env
+
+
+def _dir_size(path: Path) -> int:
+    total = 0
+    if path.is_file() or path.is_symlink():
+        with contextlib.suppress(OSError):
+            return path.stat().st_size
+        return 0
+    for root, _, files in os.walk(path):
+        for fn in files:
+            with contextlib.suppress(OSError):
+                total += (Path(root) / fn).stat().st_size
+    return total
+
+
+def cleanup_local_storage(
+    work_root: Path,
+    log_dir: Path | None = None,
+    *,
+    max_age_sec: float = 0.0,
+) -> tuple[int, int]:
+    """Remove stale job temp folders and expired logs; returns (removed_count, freed_bytes)."""
+    now = time.time()
+    removed = 0
+    freed = 0
+    if work_root.is_dir():
+        for entry in list(work_root.iterdir()):
+            if not (
+                entry.name.startswith(("job-", "tmp", "update-"))
+                or entry.suffix in {".tmp", ".part", ".zip"}
+            ):
+                continue
+            try:
+                if max_age_sec > 0 and now - entry.stat().st_mtime < max_age_sec:
+                    continue
+                size = _dir_size(entry)
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry, ignore_errors=False)
+                else:
+                    entry.unlink(missing_ok=True)
+                removed += 1
+                freed += size
+            except OSError:
+                continue
+    if log_dir and log_dir.is_dir():
+        logs = sorted(
+            (p for p in log_dir.glob("*.log") if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for idx, p in enumerate(logs):
+            try:
+                if idx >= 10 or now - p.stat().st_mtime > 7 * 86400:
+                    size = p.stat().st_size
+                    p.unlink(missing_ok=True)
+                    removed += 1
+                    freed += size
+            except OSError:
+                continue
+    return removed, freed
+
+
+def _disk_free_gb(path: Path) -> float:
+    try:
+        target = path if path.exists() else Path.home()
+        return round(shutil.disk_usage(target).free / GIB, 2)
+    except OSError:
+        return 0.0
+
+
+def _detect_blender_version(env: dict[str, str]) -> str:
+    try:
+        override = env.get("BLENDER_BIN", "")
+        exe = override if (override and os.path.isfile(override)) else _binary("blender")
+        res = subprocess.run(
+            [exe, "--version"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=15,
+            check=False,
+        )
+        first = (res.stdout or "").splitlines()
+        return first[0].strip()[:120] if first else ""
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return ""
 
 
 def _kill_tree(proc, container, use_docker):
@@ -174,7 +270,7 @@ def _iter_file(handle, chunk_size: int = 1024 * 1024):
         yield chunk
 
 
-def process(client, args, job):
+def process(client, args, job, work_root: Path | None = None):
     if (
         not isinstance(job, dict)
         or not re.fullmatch("[0-9a-f]{32}", str(job.get("id", "")))
@@ -193,7 +289,11 @@ def process(client, args, job):
         return
     started = time.monotonic()
     print(f"开始 {job['id'][:8]} · {job['kind']} · {args.gpu}", flush=True)
-    with heartbeat(client, base, headers) as lost, tempfile.TemporaryDirectory() as tmp:
+    tmp_parent = str(work_root) if (work_root and work_root.is_dir()) else None
+    with (
+        heartbeat(client, base, headers) as lost,
+        tempfile.TemporaryDirectory(prefix="job-", dir=tmp_parent) as tmp,
+    ):
         folder = Path(tmp).resolve()
         (folder / "in").mkdir()
         (folder / "out").mkdir()
@@ -231,12 +331,13 @@ def process(client, args, job):
                         ).raise_for_status()
                     elapsed = time.monotonic() - started
                     print(f"完成 {job['id'][:8]}（用时 {elapsed:.1f}s）", flush=True)
-                    return
+                    return True
         except (httpx.HTTPError, OSError, ValueError) as exc:
             error = "transfer"
             print("任务传输异常", type(exc).__name__, file=sys.stderr)
         if not lost.is_set():
             client.post(base + "/fail", headers=headers, params={"code": error}).raise_for_status()
+        return False
 
 
 def _detect_label(args) -> str:
@@ -278,6 +379,81 @@ def _configure_windows_runtime() -> None:
             kernel32.SetConsoleMode(handle, new_mode)
 
 
+def _perform_self_update(client: httpx.Client, work_root: Path) -> tuple[bool, str]:
+    """Download latest render-node.exe from coordinator, verify SHA-256, and schedule swap+relaunch."""
+    if not getattr(sys, "frozen", False) or sys.platform != "win32":
+        return False, "当前非 Windows 独立 EXE 模式，无法执行远程自更新"
+    try:
+        info = client.get("/windows/exe-info", timeout=15).raise_for_status().json()
+        if not info.get("available") or not info.get("sha256"):
+            return False, "主控机尚未缓存新版 render-node.exe"
+        expected_sha = str(info["sha256"]).lower()
+        current_exe = Path(sys.executable).resolve()
+        staged = work_root / f"update-{secrets.token_hex(4)}.exe"
+        h = hashlib.sha256()
+        with client.stream("GET", "/windows/render-node.exe", timeout=180) as r, staged.open("wb") as f:
+            r.raise_for_status()
+            first = True
+            for chunk in r.iter_bytes(1024 * 1024):
+                if first:
+                    if not chunk.startswith(b"MZ"):
+                        raise ValueError("下载的文件不是有效的 Windows EXE")
+                    first = False
+                h.update(chunk)
+                f.write(chunk)
+        if h.hexdigest().lower() != expected_sha:
+            staged.unlink(missing_ok=True)
+            return False, "下载的 render-node.exe SHA-256 校验失败"
+        # Schedule atomic swap once both worker child and supervisor exit.
+        pid = os.getpid()
+        ppid = os.getppid()
+        kill_parent = f"taskkill /F /PID {ppid} >nul 2>&1 & " if ppid > 0 else ""
+        updater = (
+            f"ping -n 3 127.0.0.1 >nul & "
+            f"taskkill /F /PID {pid} >nul 2>&1 & "
+            f"{kill_parent}"
+            f'(move /Y "{staged}" "{current_exe}" >nul || (ping -n 3 127.0.0.1 >nul & move /Y "{staged}" "{current_exe}" >nul)) & '
+            f'start "" "{current_exe}"'
+        )
+        subprocess.Popen(
+            ["cmd", "/c", updater],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+        return True, f"已验证新版 EXE（v{info.get('version', '?')}），正在重启更新"
+    except (httpx.HTTPError, OSError, ValueError) as exc:
+        return False, f"远程更新失败：{exc}"
+
+
+def _ack(client: httpx.Client, cmd_id: str, ok: bool, message: str) -> None:
+    with contextlib.suppress(httpx.HTTPError):
+        client.post(f"/internal/command/{cmd_id}/ack", json={"ok": ok, "message": message[:240]}, timeout=10)
+
+
+def _try_auto_reenroll(client: httpx.Client, args) -> str | None:
+    if not getattr(args, "auto_enroll", False):
+        return None
+    node_name = getattr(args, "node_name", "") or ""
+    try:
+        r = client.post("/windows/enroll", json={"name": node_name}, headers={}, timeout=10)
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        token = str(data.get("token", "")).strip()
+        if not token.startswith("rf_"):
+            return None
+        args.key_file.write_text(token + "\n", encoding="utf-8")
+        if sys.platform != "win32":
+            os.chmod(args.key_file, 0o600)
+        print(f"密钥已自动重新注册为 {data.get('name', node_name)}，继续重连。", flush=True)
+        return token
+    except (httpx.HTTPError, OSError, ValueError):
+        return None
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         if stream and hasattr(stream, "reconfigure"):
@@ -293,6 +469,10 @@ def main():
     parser.add_argument("--blender", type=Path, help="手动指定 Blender 可执行文件路径")
     parser.add_argument("--blender-only", action="store_true", help="仅接入 Blender 渲染任务")
     parser.add_argument("--label", default="", help="管理端显示的节点名称（默认自动识别主机名与显卡型号）")
+    parser.add_argument("--work-dir", type=Path, help="本机临时渲染工作目录（自动清理残留）")
+    parser.add_argument("--log-dir", type=Path, help="本机日志目录（自动清理过期日志）")
+    parser.add_argument("--auto-enroll", action="store_true", help="同网段密钥失效时自动重新注册")
+    parser.add_argument("--node-name", default="", help="自动注册使用的节点代号")
     parser.add_argument("--allow-lan-http", action="store_true", help="仅限已加密或可信局域网内使用 HTTP")
     parser.add_argument("--ca-file", type=Path, help="用于验证调度机证书的内部 CA 文件")
     parser.add_argument("--demo", action="store_true", help=argparse.SUPPRESS)
@@ -318,6 +498,18 @@ def main():
     token = args.key_file.read_text(encoding="utf-8").strip()
     if not token:
         parser.error("节点密钥文件为空")
+
+    work_root = (
+        args.work_dir.expanduser().resolve()
+        if args.work_dir
+        else (Path.home() / "render-node" / ".work" if _is_native(args) else Path(tempfile.gettempdir()))
+    )
+    if _is_native(args):
+        work_root.mkdir(parents=True, exist_ok=True)
+        removed, freed = cleanup_local_storage(work_root, args.log_dir)
+        if removed:
+            print(f"启动自动清理本地残留：{removed} 项，释放 {freed / (1024 * 1024):.1f} MB", flush=True)
+
     env = _worker_env(args)
     if args.native:
         with contextlib.suppress(RuntimeError):
@@ -336,10 +528,16 @@ def main():
             print(f"{kind} 预检失败", file=sys.stderr)
     if not kinds:
         raise SystemExit("节点未上线。请检查 Blender、NVIDIA 驱动、卡型或本机软件。")
+
     label = _detect_label(args)
     platform_tag = _platform_tag()
+    blender_ver = _detect_blender_version(env) if "blender" in kinds else ""
+    started_at = time.monotonic()
+    last_cleanup = time.time()
+    paused = False
+    status_note = "已上线，等待主控派单"
     print(f"就绪 · {label} · {args.gpu} · {', '.join(kinds)} -> {args.url}", flush=True)
-    payload = {"gpu": args.gpu, "kinds": kinds, "label": label, "platform": platform_tag}
+
     with httpx.Client(
         base_url=args.url,
         headers={"Authorization": "Bearer " + token},
@@ -348,20 +546,89 @@ def main():
         verify=ssl.create_default_context(cafile=args.ca_file),
     ) as client:
         delay = 2
+        reenroll_tried = False
         while True:
             try:
+                # Periodic idle local cleanup
+                if _is_native(args) and time.time() - last_cleanup >= CLEANUP_INTERVAL:
+                    removed, freed = cleanup_local_storage(work_root, args.log_dir, max_age_sec=600)
+                    last_cleanup = time.time()
+                    if removed:
+                        status_note = f"定时清理 {removed} 项，释放 {freed / (1024 * 1024):.1f} MB"
+                        print(status_note, flush=True)
+
                 if args.demo and client.get("/healthz").raise_for_status().json().get("mode") != "demo":
                     raise SystemExit("本机试跑禁止连接团队队列")
+                payload = {
+                    "gpu": args.gpu,
+                    "kinds": kinds,
+                    "label": label,
+                    "platform": platform_tag,
+                    "blender": blender_ver,
+                    "disk_free_gb": _disk_free_gb(work_root),
+                    "version": WORKER_VERSION,
+                    "uptime_sec": round(time.monotonic() - started_at, 1),
+                    "last_cleanup": last_cleanup,
+                    "paused": paused,
+                    "status_note": status_note,
+                }
                 response = client.post("/internal/claim", json=payload)
                 if response.status_code in {401, 403}:
+                    if response.status_code == 401 and not reenroll_tried:
+                        reenroll_tried = True
+                        new_token = _try_auto_reenroll(client, args)
+                        if new_token:
+                            client.headers["Authorization"] = "Bearer " + new_token
+                            delay = 2
+                            continue
                     raise SystemExit("节点密钥无效、已撤销或不在允许的内网网段")
                 job = response.raise_for_status().json()
                 delay = 2
-                if job:
-                    process(client, args, job)
+                reenroll_tried = False
+                if isinstance(job, dict) and "command" in job:
+                    cmd_obj = job["command"]
+                    cmd_id, action = cmd_obj["id"], cmd_obj["action"]
+                    print(f"收到主控指令：{action} ({cmd_id[:8]})", flush=True)
+                    if action == "pause":
+                        paused = True
+                        status_note = "已暂停接单（等待主控恢复）"
+                        _ack(client, cmd_id, True, status_note)
+                    elif action == "resume":
+                        paused = False
+                        status_note = "已恢复接单"
+                        _ack(client, cmd_id, True, status_note)
+                    elif action == "cleanup":
+                        removed, freed = cleanup_local_storage(work_root, args.log_dir, max_age_sec=0)
+                        last_cleanup = time.time()
+                        free_gb = _disk_free_gb(work_root)
+                        status_note = (
+                            f"已清理 {removed} 项，释放 {freed / (1024 * 1024):.1f} MB，磁盘剩余 {free_gb:.1f} GB"
+                        )
+                        print(status_note, flush=True)
+                        _ack(client, cmd_id, True, status_note)
+                    elif action == "restart":
+                        _ack(client, cmd_id, True, "正在重启节点…")
+                        raise SystemExit(RESTART_EXIT_CODE)
+                    elif action == "update":
+                        ok, msg = _perform_self_update(client, work_root)
+                        status_note = msg
+                        _ack(client, cmd_id, ok, msg)
+                        if ok:
+                            raise SystemExit(UPDATE_EXIT_CODE)
+                    elif action == "stop":
+                        _ack(client, cmd_id, True, "已按主控指令停止节点")
+                        raise SystemExit(STOP_EXIT_CODE)
+                    else:
+                        _ack(client, cmd_id, False, f"未知指令：{action}")
                     continue
-            except (httpx.HTTPError, ValueError) as exc:
-                print("调度器连接或任务异常，稍后重试。", type(exc).__name__, file=sys.stderr)
+                if job:
+                    ok = process(client, args, job, work_root=work_root if _is_native(args) else None)
+                    status_note = (
+                        f"最近完成任务 {job['id'][:8]}" if ok else f"任务 {job['id'][:8]} 渲染异常（已上报）"
+                    )
+                    continue
+            except (httpx.HTTPError, ValueError, OSError) as exc:
+                print(f"调度器连接异常（{type(exc).__name__}），{delay}s 后自动重连…", file=sys.stderr, flush=True)
                 delay = min(30, delay * 2)
             time.sleep(delay)
 

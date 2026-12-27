@@ -150,7 +150,7 @@
 
   function showPool({nodes, queue, mode, blender_only}) {
     const solo = mode === "mine";
-    $("mode").textContent = solo ? "渲染节点池（Windows + Colab）" : mode === "demo" ? "本机试跑" : "团队农场";
+    $("mode").textContent = solo ? "局域网 Windows 渲染集群" : mode === "demo" ? "本机试跑" : "团队农场";
     $("node-label").textContent = "在线节点";
     $("idle-label").textContent = "空闲节点";
     $("solo").hidden = !solo;
@@ -159,14 +159,19 @@
       $("blender").checked = true;
       configure();
     }
-    if (solo && $("gpu").value === "CPU") $("gpu").value = "auto";
+    if (solo) {
+      $("gpu").value = "auto";
+      if ($("gpu-field")) $("gpu-field").hidden = true;
+    } else if ($("gpu-field")) {
+      $("gpu-field").hidden = false;
+    }
     engineSettings();
     $("updated").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
     $("online").textContent = nodes.length;
     $("idle").textContent = nodes.filter(node => !node.busy).length;
     $("queue").textContent = queue;
-    const gpuNames = { LOCAL: "Windows GPU" };
-    const devices = ["LOCAL", "L4", "T4", "G4", "A100", "H100", "CPU"].map(gpu => {
+    const gpuNames = { LOCAL: "Windows NVIDIA GPU" };
+    const devices = ["LOCAL", "CPU"].map(gpu => {
       const cards = nodes.filter(node => node.gpu === gpu);
       return cards.length ? (gpuNames[gpu] || gpu) + " × " + cards.length + "（空闲 " + cards.filter(n => !n.busy).length + "）" : "";
     });
@@ -180,7 +185,7 @@
     const matches = nodes.filter(n => n.kinds.includes(kind()) && (gpu === "auto" ? n.gpu !== "CPU" : n.gpu === gpu));
     const target = gpu === "auto" ? "任意 GPU" : gpu === "LOCAL" ? "Windows GPU" : gpu;
     let note = "";
-    if (session?.pool?.mode === "mine" && !matches.length) note = "暂无匹配的在线渲染节点（Windows 或 Colab），提交后将等待。";
+    if (session?.pool?.mode === "mine" && !matches.length) note = "暂无在线的 Windows NVIDIA 渲染节点，提交后将等待节点上线。";
     else if (session?.pool && !matches.length) note = "暂无支持此任务的 " + target + " 节点，提交后将等待节点上线。";
     else if (matches.length && matches.every(n => n.busy)) note = "符合条件的节点都在忙，提交后将排队。";
     message("availability", note);
@@ -332,7 +337,8 @@
     const s = session;
     if (!s?.pool || s.upload) return;
     if (!file) return message("job-error", "请先选择文件。");
-    const params = new URLSearchParams({ kind: kind(), gpu: $("gpu").value, name: file.name });
+    const params = new URLSearchParams({ kind: kind(), name: file.name });
+    if (s.pool.mode !== "mine") params.set("gpu", $("gpu").value);
     if (kind() === "ffmpeg") {
       if ($("ffmpeg").disabled) return message("job-error", "当前主机仅支持 Blender 任务。");
       params.set("height", $("video-height").value);

@@ -3,59 +3,45 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Blender 渲染农场</title>
+<title>局域网 Blender 渲染集群 · 主控台</title>
 <link rel="stylesheet" href="./admin.css">
 <script defer src="./admin.js"></script>
 </head>
 <body>
 <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
   <symbol id="stack" viewBox="0 0 24 24"><path d="M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/></symbol>
-  <symbol id="users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1a6.5 5 0 0 1 13 0v1m1-15a3.5 3.5 0 0 1 0 6.5m2 3a5 5 0 0 1 3 5"/></symbol>
-  <symbol id="server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M6.5 6.5h.01M6.5 17.5h.01M10 6.5h7M10 17.5h7"/></symbol>
   <symbol id="monitor" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="12.5" rx="2"/><path d="M8 20h8M12 16.5V20"/></symbol>
   <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
-  <symbol id="refresh-icon" viewBox="0 0 24 24"><path d="M20 10a8.5 8.5 0 1 0-.4 5M20 4v6h-6"/></symbol>
+  <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 19h16"/></symbol>
   <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
-  <symbol id="check" viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></symbol>
-  <symbol id="chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
   <symbol id="link" viewBox="0 0 24 24"><path d="M7 17 18 6H8m10 0v10"/></symbol>
   <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 15a2 2 0 0 1-1-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2"/></symbol>
   <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
   <symbol id="history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 1 2 6M3 5v7h6m3-5v5l4 3"/></symbol>
   <symbol id="box" viewBox="0 0 24 24"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10"/></symbol>
-  <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M7 5v14l11-7z"/></symbol>
-  <symbol id="zap" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
   <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
   <symbol id="key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 9.5-9.5M17 6l2.5 2.5M14.5 8.5 17 11"/></symbol>
+  <symbol id="refresh-icon" viewBox="0 0 24 24"><path d="M20 10a8.5 8.5 0 1 0-.4 5M20 4v6h-6"/></symbol>
 </svg>
 
 <aside>
   <div class="brand">
     <span class="brandmark"><svg><use href="#stack"/></svg></span>
-    <div class="brand-text"><b>渲染农场</b><small>Windows + Colab</small></div>
+    <div class="brand-text"><b>渲染集群</b><small>Windows 局域网主控</small></div>
   </div>
 
   <div class="group">工作区</div>
   <nav>
-    <button data-page="instances" class="active" title="算力实例">
-      <svg><use href="#server"/></svg>
-      <span>算力实例</span>
-      <small id="instance-count" title="在线 GPU 总数">0</small>
-    </button>
-    <button data-page="workers" title="Windows 节点">
+    <button data-page="nodes" class="active" title="渲染节点与远程控制">
       <svg><use href="#monitor"/></svg>
-      <span>Windows 节点</span>
-      <small id="worker-count" title="在线 Windows 节点">0</small>
+      <span>渲染节点</span>
+      <small id="node-count" title="在线节点 / 总节点">0 / 0</small>
     </button>
-    <button data-page="accounts" title="Colab 账号">
-      <svg><use href="#users"/></svg>
-      <span>Colab 账号</span>
-      <small id="account-count">0</small>
-    </button>
-    <button data-page="logs" title="运行日志">
+    <button data-page="logs" title="运行日志与异常反馈">
       <svg><use href="#history"/></svg>
       <span>运行日志</span>
+      <small id="report-count" hidden>0</small>
     </button>
   </nav>
 
@@ -65,7 +51,12 @@
       <svg><use href="#code"/></svg>
       <span>内网与 Agent</span>
     </button>
-    <button id="console" title="渲染控制台">
+    <button id="open-win-nav" title="打开 Windows 节点下载页">
+      <svg><use href="#download"/></svg>
+      <span>节点下载页</span>
+      <svg class="end"><use href="#link"/></svg>
+    </button>
+    <button id="console" title="打开渲染控制台">
       <svg><use href="#box"/></svg>
       <span>渲染控制台</span>
       <svg class="end"><use href="#link"/></svg>
@@ -91,79 +82,79 @@
     </button>
     <span class="crumb">Blender</span>
     <span class="slash">/</span>
-    <b id="current">算力实例</b>
+    <b id="current">渲染节点</b>
     <div class="stretch"></div>
-    <span id="sync"></span>
-    <button id="refresh" title="向 cm 查询 Colab 最新余额与实例">
-      <svg class="spin-target"><use href="#refresh-icon"/></svg>
-      <span>刷新算力</span>
+    <span id="exe-pill" class="exe-pill">检测安装包…</span>
+    <button id="fetch-exe" title="从 GitHub Releases 拉取最新 render-node.exe 缓存到本机，供内网直下和远程更新">
+      <svg class="spin-target"><use href="#download"/></svg>
+      <span>拉取最新 EXE</span>
     </button>
-    <button id="open-launch" class="primary add-cta" title="添加 Windows 渲染节点或 Colab GPU 实例">
+    <button id="open-add" class="primary add-cta" title="添加 Windows 渲染节点">
       <svg><use href="#plus"/></svg>
-      <span>添加</span>
+      <span>添加节点</span>
     </button>
   </header>
 
-  <div id="standalone" hidden>请通过管理端启动脚本（./farmctl manager）使用本机管理功能。</div>
+  <div id="standalone" hidden>请通过管理端启动脚本（./打开管理端-Linux.sh 或 ./farmctl manager）打开本机主控台。</div>
 
-  <!-- 1. 算力实例（统一展示 Windows + Colab） -->
-  <section id="instances">
+  <!-- 1. 渲染节点与全集群远程控制 -->
+  <section id="nodes">
     <div class="page-head">
       <div>
-        <h1>算力实例</h1>
-        <p class="subtitle" id="instance-subtitle">统一查看局域网 Windows 显卡节点与 Colab 云端实例，共用同一队列并行渲染。</p>
+        <h1>Windows 渲染节点 · 主控遥控台</h1>
+        <p class="subtitle">子电脑安装一次 render-node.exe 即可开机自启并常驻在线；主控机一键远程暂停、恢复、清理本地目录、重启或全网更新 EXE。</p>
       </div>
       <div class="head-actions">
-        <button id="stop-retries" class="danger" hidden>停止全部申请</button>
-        <button id="manual">按名称接入 Colab</button>
+        <button id="nodes-start-lan" class="primary" hidden>启动内网接口</button>
+        <button id="add-node-btn" class="primary"><svg><use href="#plus"/></svg><span>添加节点</span></button>
       </div>
+    </div>
+
+    <div id="lan-banner" class="banner-alert" hidden>
+      <div class="banner-text">
+        <i class="pulse-dot"></i>
+        <span>内网接口尚未启动。请先启动内网接口，Windows 渲染子电脑才能连入并接受主控远程操控。</span>
+      </div>
+      <button id="lan-banner-start" class="primary sm">启动内网接口</button>
     </div>
 
     <div class="stats-grid" aria-label="集群概览">
       <div class="stat-card">
-        <span class="stat-label">在线 GPU</span>
-        <strong class="stat-value" id="kpi-online">0</strong>
-        <span class="stat-sub" id="kpi-online-sub">Windows 0 · Colab 0</span>
+        <span class="stat-label">在线渲染节点</span>
+        <strong class="stat-value" id="kpi-online">0 / 0</strong>
+        <span class="stat-sub" id="kpi-online-sub">空闲 0 · 渲染中 0 · 已暂停 0</span>
       </div>
       <div class="stat-card">
-        <span class="stat-label">渲染状态</span>
-        <strong class="stat-value" id="kpi-render">0 空闲</strong>
-        <span class="stat-sub" id="kpi-render-sub">0 台渲染中</span>
+        <span class="stat-label">整镜头任务队列</span>
+        <strong class="stat-value" id="kpi-jobs">0 排队</strong>
+        <span class="stat-sub" id="kpi-jobs-sub">运行 0 · 已完成 0 · 失败 0</span>
       </div>
-      <div class="stat-card clickable" id="kpi-worker-card" title="前往 Windows 节点管理">
-        <span class="stat-label">Windows 节点</span>
-        <strong class="stat-value" id="kpi-workers">0 / 0</strong>
-        <span class="stat-sub" id="kpi-workers-sub">点击添加或管理节点</span>
+      <div class="stat-card">
+        <span class="stat-label">主控队列存储</span>
+        <strong class="stat-value" id="kpi-storage">0 / 64 GB</strong>
+        <span class="stat-sub" id="kpi-storage-sub">满时自动按 LRU 淘汰旧任务</span>
       </div>
-      <div class="stat-card clickable" id="kpi-account-card" title="前往 Colab 账号管理">
-        <span class="stat-label">Colab 算力</span>
-        <strong class="stat-value" id="kpi-cu">—</strong>
-        <span class="stat-sub" id="kpi-cu-sub">0 个账号 · 排队 0</span>
+      <div class="stat-card clickable" id="kpi-exe-card" title="点击拉取最新 render-node.exe 到本机">
+        <span class="stat-label">内网 EXE 分发包</span>
+        <strong class="stat-value" id="kpi-exe">未缓存</strong>
+        <span class="stat-sub" id="kpi-exe-sub">点击拉取最新 render-node.exe</span>
       </div>
-    </div>
-
-    <div id="retry-banner" class="banner-alert" hidden>
-      <div class="banner-text">
-        <i class="pulse-dot"></i>
-        <span id="retry-description"></span>
-      </div>
-      <button id="stop-retries-inline" class="danger sm">停止全部</button>
     </div>
 
     <div class="toolbar">
-      <div class="filter-pills" id="filter-pills" role="tablist" aria-label="实例筛选">
+      <div class="filter-pills" id="filter-pills" role="tablist" aria-label="节点筛选">
         <button role="tab" data-filter="all" aria-selected="true">全部 <span class="pill-n" data-count="all">0</span></button>
-        <button role="tab" data-filter="windows" aria-selected="false">Windows <span class="pill-n" data-count="windows">0</span></button>
-        <button role="tab" data-filter="colab" aria-selected="false">Colab <span class="pill-n" data-count="colab">0</span></button>
         <button role="tab" data-filter="online" aria-selected="false">在线 <span class="pill-n" data-count="online">0</span></button>
-        <button role="tab" data-filter="queued" aria-selected="false">申请队列 <span class="pill-n" data-count="queued">0</span></button>
-        <button role="tab" data-filter="retry" aria-selected="false">重试中 <span class="pill-n" data-count="retry">0</span></button>
+        <button role="tab" data-filter="busy" aria-selected="false">渲染中 <span class="pill-n" data-count="busy">0</span></button>
+        <button role="tab" data-filter="paused" aria-selected="false">已暂停 <span class="pill-n" data-count="paused">0</span></button>
         <button role="tab" data-filter="offline" aria-selected="false">离线 <span class="pill-n" data-count="offline">0</span></button>
       </div>
-      <div class="toolbar-actions">
-        <span id="picked-count"></span>
-        <button id="attach-many" class="primary sm" disabled>批量接入</button>
-        <button id="release-many" class="danger sm" disabled>批量释放</button>
+      <div class="toolbar-actions" aria-label="全集群批量遥控">
+        <button id="all-resume" class="sm" disabled title="恢复全部在线节点接单">全部恢复</button>
+        <button id="all-pause" class="sm" disabled title="暂停全部在线节点接单（不影响正在跑的任务）">全部暂停</button>
+        <button id="all-cleanup" class="sm" disabled title="命令全部在线节点立即清理本地渲染残留与旧日志">全部清理本地</button>
+        <button id="all-restart" class="sm" disabled title="远程重启全部在线节点进程">全部重启</button>
+        <button id="all-update" class="primary sm" disabled title="将本机缓存的新版 render-node.exe 远程推送更新到全部在线节点">全部更新 EXE</button>
       </div>
     </div>
 
@@ -171,162 +162,71 @@
       <table>
         <thead>
           <tr>
-            <th class="col-check"><input id="select-instances" type="checkbox" aria-label="全选可操作 Colab 实例"></th>
-            <th class="col-name">节点 / 实例</th>
-            <th class="col-account">来源 / 账号</th>
-            <th class="col-gpu">显卡</th>
-            <th class="col-cloud">连接状态</th>
-            <th class="col-stage">渲染 / 进度</th>
-            <th class="col-time">更新时间</th>
-            <th class="col-ops">操作</th>
+            <th class="col-node">节点 / IP / 版本</th>
+            <th class="col-hw">显卡 / Blender</th>
+            <th class="col-disk">本地磁盘</th>
+            <th class="col-status">运行状态 / 备注</th>
+            <th class="col-job">任务 / 心跳</th>
+            <th class="col-ops">主控远程操作</th>
           </tr>
         </thead>
-        <tbody id="instances-body"></tbody>
+        <tbody id="nodes-body"></tbody>
       </table>
-      <div class="empty-state" id="no-instances" hidden>
-        <div class="empty-icon"><svg><use href="#chip"/></svg></div>
-        <h3 id="empty-inst-title">暂无在线的渲染算力</h3>
-        <p id="empty-inst-desc">点击右上角「添加」，即可接入局域网 Windows 显卡电脑或开启 Colab GPU。</p>
-        <div class="empty-actions" id="empty-inst-actions">
-          <button class="primary" id="empty-add-win-btn"><svg><use href="#monitor"/></svg><span>添加 Windows 节点</span></button>
-          <button id="empty-add-colab-btn"><svg><use href="#plus"/></svg><span>开启 Colab GPU</span></button>
-        </div>
-      </div>
-    </div>
-
-    <div class="footnote">
-      <span id="instance-note">提交任务选「自动匹配 GPU」时，Windows 节点与 Colab 实例会并行接单。批量勾选仅针对 Colab 云端会话。</span>
-      <span id="summary"></span>
-    </div>
-  </section>
-
-  <!-- 2. Windows 渲染节点管理 -->
-  <section id="workers" hidden>
-    <div class="page-head">
-      <div>
-        <h1>Windows 节点</h1>
-        <p class="subtitle">用 Linux 主控机统一调度多台 Windows NVIDIA 电脑直跑 Blender（免 Docker），与 Colab 共用队列。</p>
-      </div>
-      <div class="head-actions">
-        <button id="workers-start-lan" class="primary" hidden>启动内网接口</button>
-        <button id="add-worker-btn" class="primary"><svg><use href="#plus"/></svg><span>添加 Windows 节点</span></button>
-      </div>
-    </div>
-
-    <div id="workers-lan-banner" class="banner-alert" hidden>
-      <div class="banner-text">
-        <i class="pulse-dot"></i>
-        <span>内网接口尚未启动。请先启动内网接口，Windows 渲染电脑才能连入这台 Linux 主机。</span>
-      </div>
-      <button id="workers-start-lan-inline" class="primary sm">启动内网接口</button>
-    </div>
-
-    <div class="table-card scroll">
-      <table>
-        <thead>
-          <tr>
-            <th class="col-w-name">节点代号</th>
-            <th class="col-w-gpu">识别到的显卡</th>
-            <th class="col-w-status">在线状态</th>
-            <th class="col-w-stage">当前任务 / 状态</th>
-            <th class="col-w-time">最后心跳</th>
-            <th class="col-w-ops">操作</th>
-          </tr>
-        </thead>
-        <tbody id="workers-body"></tbody>
-      </table>
-      <div class="empty-state" id="no-workers" hidden>
+      <div class="empty-state" id="no-nodes" hidden>
         <div class="empty-icon"><svg><use href="#monitor"/></svg></div>
-        <h3>还没有配置 Windows 渲染节点</h3>
-        <p>点击「添加 Windows 节点」生成接入密钥，在 Windows 电脑运行 windows\启动渲染节点.bat 即可自动连入。</p>
+        <h3 id="empty-title">还没有接入 Windows 渲染节点</h3>
+        <p id="empty-desc">在局域网 Windows 显卡电脑浏览器打开节点下载页，下载并双击 render-node.exe 即可全自动上线。</p>
         <div class="empty-actions">
-          <button class="primary" id="empty-add-worker"><svg><use href="#plus"/></svg><span>添加 Windows 节点</span></button>
+          <button class="primary" id="empty-add-btn"><svg><use href="#plus"/></svg><span>查看接入方法</span></button>
+          <button id="empty-copy-url"><svg><use href="#copy-icon"/></svg><span>复制下载页网址</span></button>
         </div>
       </div>
     </div>
 
     <div class="card guide-strip">
       <div class="guide-head">
-        <b>Windows 电脑内网配置向导（打开网址按步骤配置）</b>
+        <b>新子电脑一键入网地址（免命令行 · 双击 render-node.exe 即开机自启并受控上线）</b>
         <div class="ops">
-          <span class="mono-url" id="worker-server-url"></span>
-          <button type="button" class="sm" id="copy-win-guide">复制配置网址</button>
+          <span class="mono-url" id="setup-url-text"></span>
+          <button type="button" class="sm" id="copy-setup-url">复制网址</button>
+          <button type="button" class="sm" id="open-setup-url">浏览器打开</button>
         </div>
-      </div>
-      <div class="guide-steps">
-        <span><b>1.</b> 在 Windows 电脑浏览器直接打开上方 <code>/windows</code> 网址，点「下载 接入渲染节点.bat」双击运行即可全自动注册并上线，<strong>无需手动复制密钥</strong>。</span>
-        <span><b>2.</b> Windows 安装 Blender 4.2+（推荐 5.2.x）并确保 NVIDIA 驱动正常，脚本会自动拉取节点代码并建好桌面快捷方式。</span>
-        <span><b>3.</b> 跨网段或需要手工管控密钥时，可点击上方「添加 Windows 节点」单独签发。</span>
       </div>
     </div>
   </section>
 
-  <!-- 3. Colab 账号管理 -->
-  <section id="accounts" hidden>
-    <div class="page-head">
-      <div>
-        <h1>Colab 账号</h1>
-        <p class="subtitle">管理本机 cm 已授权的 Google Colab 账号，开出的 T4 / L4 等云端实例与 Windows 节点共用队列。</p>
-      </div>
-      <div class="head-actions">
-        <button id="restore" hidden>恢复已移出</button>
-        <button id="add-account" class="primary"><svg><use href="#plus"/></svg><span>添加账号</span></button>
-      </div>
-    </div>
-
-    <div class="table-card scroll">
-      <table>
-        <thead>
-          <tr>
-            <th class="col-acc-name">账号</th>
-            <th class="col-acc-balance">余额 / 速率</th>
-            <th class="col-acc-gpus">可用 GPU 资格</th>
-            <th class="col-acc-slots">实例配额（上限 5）</th>
-            <th class="col-acc-ops">操作</th>
-          </tr>
-        </thead>
-        <tbody id="rows"></tbody>
-      </table>
-      <div class="empty-state" id="no-accounts" hidden>
-        <div class="empty-icon"><svg><use href="#users"/></svg></div>
-        <h3>暂无本机 Colab 账号</h3>
-        <p>点击「添加账号」在终端完成 Google 授权，或恢复已移出的账号。</p>
-        <div class="empty-actions">
-          <button class="primary" id="empty-add-account"><svg><use href="#plus"/></svg><span>添加账号</span></button>
-        </div>
-      </div>
-    </div>
-
-    <div class="footnote">
-      <span id="account-note">已接入 0 台 · 开机后自动准备 Blender 5.2.4 并进行 CUDA 试渲</span>
-      <button class="flat" id="to-instances">查看算力实例 →</button>
-    </div>
-  </section>
-
-  <!-- 4. 运行日志 -->
+  <!-- 2. 运行日志与异常反馈 -->
   <section id="logs" hidden>
     <div class="page-head">
       <div>
-        <h1>运行日志</h1>
-        <p class="subtitle">记录节点接入、算力刷新、申请重试、Blender 准备与服务事件，保留最近 30 条异常。</p>
+        <h1>运行日志与节点反馈</h1>
+        <p class="subtitle">实时记录节点上下线、远程操控指令、内网服务事件及子电脑上报的异常信息。</p>
       </div>
       <div class="head-actions">
         <div class="search-box">
           <svg><use href="#search"/></svg>
           <input id="log-filter" type="text" placeholder="筛选日志…" autocomplete="off" aria-label="筛选日志">
         </div>
+        <button id="clear-reports-btn" class="danger sm" hidden>清空异常反馈</button>
         <button id="latest">跳到最新</button>
       </div>
+    </div>
+    <div id="reports-banner" class="banner-alert" hidden>
+      <div class="banner-text">
+        <i class="pulse-dot"></i>
+        <span id="reports-banner-text"></span>
+      </div>
+      <button id="open-reports-page" class="sm">查看详情</button>
     </div>
     <div id="log-list" class="log-panel scroll"></div>
   </section>
 
-  <!-- 5. 内网与 Agent -->
+  <!-- 3. 内网与 Agent -->
   <section id="agent" hidden>
     <div class="page-head">
       <div>
         <h1>内网与 Agent</h1>
-        <p class="subtitle">局域网服务同时接收 Windows 渲染节点接入与同网段 Blender 提交，开启后即可使用。</p>
+        <p class="subtitle">局域网主控同时负责调度所有 Windows 渲染节点，并向同网段 Blender 客户机 / Agent 暴露整镜头渲染接口。</p>
       </div>
       <div class="head-actions">
         <button id="test-lan" hidden>连接测试</button>
@@ -340,7 +240,7 @@
           <h2>网络配置</h2>
           <span class="status-badge off"><i class="dot"></i>未启动</span>
         </div>
-        <p class="card-desc">仅监听本机及所选私网 IPv4。启动后 Windows 节点与同网段设备都可连接到此地址。</p>
+        <p class="card-desc">仅监听本机及所选私网 IPv4。启动后 Windows 子电脑与同网段 Agent 均可直连。</p>
         <div class="network">
           <label>
             <span>内网 IP</span>
@@ -356,7 +256,7 @@
       <div class="card" id="connected" hidden>
         <div class="card-head">
           <div>
-            <h2>内网服务运行中</h2>
+            <h2>内网主控服务运行中</h2>
             <p id="url" class="mono-url"></p>
           </div>
           <span class="status-badge on"><i class="dot"></i>在线监听</span>
@@ -368,17 +268,18 @@
         <div class="actions left">
           <button class="primary" id="copy2"><svg><use href="#copy-icon"/></svg><span>复制给 Agent</span></button>
           <button id="open-console-btn"><svg><use href="#box"/></svg><span>渲染控制台</span></button>
+          <button id="open-win-btn"><svg><use href="#download"/></svg><span>Windows 下载页</span></button>
           <button id="docs"><span>接口文档</span><svg><use href="#link"/></svg></button>
         </div>
       </div>
 
       <div class="card info-card">
-        <h3>运行说明与安全提示</h3>
+        <h3>架构与安全说明</h3>
         <ul class="tips-list">
-          <li>Windows 节点使用专属节点密钥连入 <code>/internal/*</code>，同网段电脑和 Agent 直接访问 <code>/v1/jobs</code> 共用渲染池。</li>
-          <li>提交任务默认 <code>gpu=auto</code>，Linux 调度机自动派给空闲的 Windows NVIDIA 显卡或 Colab GPU。</li>
-          <li>关闭窗口不会停止内网接口、Windows 派单和已运行的 Colab 实例，但会取消未发出的 Colab 排队申请。</li>
-          <li>收工请先下载结果，在「算力实例」中释放 Colab 云端会话，再停止内网接口。</li>
+          <li><strong>纯局域网 Windows 集群</strong>：所有算力均来自局域网 Windows NVIDIA 电脑（原生 OptiX / CUDA），任务分配完全由主控服务独占调度，调用方无权指定节点。</li>
+          <li><strong>整镜头连渲</strong>：默认整镜头单进程连渲输出 PNG 序列 ZIP，避免单帧反复上传 `.blend` 浪费带宽和加载时间。</li>
+          <li><strong>无感后台托管</strong>：关闭本管理窗口不会停止内网接口、任务队列或任何已连入的 Windows 渲染节点。</li>
+          <li><strong>存储自动防爆</strong>：主控存储上限默认 64 GiB，空间不足时自动按时间清理旧的失败/已完成任务，避免 507 报错。</li>
         </ul>
       </div>
     </div>
@@ -387,173 +288,81 @@
 
 <div id="notice" role="status" hidden></div>
 
-<!-- 添加算力弹窗（支持 Windows 节点 + Colab GPU 切换） -->
-<dialog id="launch-modal" tabindex="-1" aria-labelledby="launch-title">
+<!-- 添加 Windows 渲染节点弹窗 -->
+<dialog id="add-modal" tabindex="-1" aria-labelledby="add-title">
   <div class="modal-head">
-    <div class="modal-head-left">
-      <h2 id="launch-title">添加算力</h2>
-      <div class="modal-tabs" role="tablist" aria-label="算力类型">
-        <button type="button" role="tab" data-modal-tab="colab" aria-selected="true">Colab GPU</button>
-        <button type="button" role="tab" data-modal-tab="windows" aria-selected="false">Windows 节点</button>
-      </div>
-    </div>
-    <button type="button" class="icon close-btn" id="launch-close" aria-label="关闭">
+    <h2 id="add-title">添加 Windows 渲染节点</h2>
+    <button type="button" class="icon close-btn" id="add-close" aria-label="关闭">
       <svg><use href="#close"/></svg>
     </button>
   </div>
 
-  <!-- Tab A: Colab GPU（选 GPU、选账号、开几台） -->
-  <div id="tab-colab">
-    <div class="modal-body">
-      <div id="launch-refresh-hint" class="inline-banner" hidden>
-        <span id="launch-refresh-text"></span>
-        <button type="button" class="sm" id="launch-refresh-btn">刷新算力</button>
-      </div>
+  <div class="modal-body">
+    <div id="modal-lan-warn" class="inline-banner" hidden>
+      <span>内网接口尚未启动，请先启动后再让子电脑连入。</span>
+      <button type="button" class="sm primary" id="modal-start-lan">立即启动</button>
+    </div>
 
-      <div class="form-section">
-        <div class="section-bar">
-          <span class="section-label">1. 选择 GPU</span>
-          <div class="seg-toggle" role="group" aria-label="GPU 选择方式">
-            <button type="button" data-gpu-mode="single" aria-pressed="true">指定单卡</button>
-            <button type="button" data-gpu-mode="multi" aria-pressed="false">多卡轮试</button>
-          </div>
-        </div>
-        <div class="gpu-grid" id="modal-gpu-grid" role="group" aria-label="GPU 型号"></div>
-        <div class="section-foot">
-          <span id="modal-gpu-hint" class="helper"></span>
-          <button type="button" class="link-btn" id="modal-gpu-all" hidden>全选</button>
-        </div>
+    <div class="cred-box primary-box">
+      <div class="plan-head">
+        <span class="plan-title">方式一（推荐）：子电脑下载 render-node.exe 双击自动上线</span>
+        <span class="mini-badge ok">无需密钥 · 免命令行</span>
       </div>
-
-      <div class="form-section">
-        <div class="section-bar">
-          <span class="section-label">2. 选择账号 <small id="modal-acc-summary"></small></span>
-          <div class="section-tools">
-            <button type="button" class="link-btn" id="modal-acc-all">全选可用</button>
-            <button type="button" class="link-btn" id="modal-acc-clear" hidden>清空</button>
-          </div>
-        </div>
-        <div class="account-picker" id="modal-account-list"></div>
-        <div class="picker-empty" id="modal-account-empty" hidden>
-          <span>暂无可用 Colab 账号，请先添加本机 cm 账号。</span>
-          <button type="button" class="sm primary" id="modal-add-account-btn">＋ 添加账号</button>
-        </div>
-      </div>
-
-      <div class="form-section">
-        <div class="section-bar">
-          <span class="section-label" id="modal-count-label">3. 开几台</span>
-          <span class="helper" id="modal-cap-hint"></span>
-        </div>
-        <div class="count-row">
-          <div class="stepper" aria-label="开机数量">
-            <button type="button" id="modal-qty-minus" aria-label="减少">−</button>
-            <output id="modal-qty-val">1</output>
-            <button type="button" id="modal-qty-plus" aria-label="增加">+</button>
-          </div>
-          <div class="quick-counts" id="modal-quick-counts" role="group" aria-label="快速选择数量">
-            <button type="button" data-qty="1">1 台</button>
-            <button type="button" data-qty="2">2 台</button>
-            <button type="button" data-qty="3">3 台</button>
-            <button type="button" data-qty="4">4 台</button>
-            <button type="button" data-qty="5">5 台</button>
-            <button type="button" data-qty="max" class="max-chip"><svg><use href="#zap"/></svg>拉满</button>
-          </div>
-        </div>
-        <label class="reuse-toggle" id="modal-reuse-wrap" hidden>
-          <input type="checkbox" id="modal-reuse" checked>
-          <span id="modal-reuse-text">优先复用同账号已有的闲置农场会话</span>
-        </label>
-      </div>
-
-      <div class="plan-box" id="modal-plan-box">
-        <div class="plan-head">
-          <span class="plan-title">开机预览</span>
-          <span class="plan-badge" id="modal-plan-badge">0 台</span>
-        </div>
-        <ul class="plan-list" id="modal-plan-list"></ul>
-        <p class="plan-empty" id="modal-plan-empty">请选择 GPU 与账号以生成开机计划。</p>
-        <p class="plan-note" id="modal-plan-note"></p>
+      <p class="helper">在 Windows 渲染子电脑浏览器中打开下方地址，下载 <code>render-node.exe</code> 并双击一次，程序会自动安装、配置 Blender 5.2.4、开机自启并直接出现在主控台列表中。</p>
+      <div class="cred-line">
+        <code id="modal-setup-url"></code>
+        <button type="button" class="sm primary" id="modal-copy-setup">复制网址</button>
+        <button type="button" class="sm" id="modal-open-setup">打开</button>
       </div>
     </div>
 
-    <div class="modal-foot">
-      <span class="modal-foot-info" id="modal-foot-info"></span>
-      <div class="modal-foot-actions">
-        <button type="button" id="launch-cancel">取消</button>
-        <button type="button" id="launch-submit" class="primary" disabled>
-          <svg><use href="#play"/></svg>
-          <span id="launch-submit-text">确认开机</span>
+    <div class="form-section">
+      <div class="section-bar">
+        <span class="section-label">方式二：手动签发固定节点密钥（跨网段或定制代号时使用）</span>
+      </div>
+      <div class="win-input-row">
+        <input id="win-node-name" type="text" maxlength="48" autocomplete="off" placeholder="例如 win-4060-1">
+        <button type="button" id="win-create-btn" class="primary">
+          <svg><use href="#key"/></svg>
+          <span>生成密钥</span>
         </button>
+      </div>
+      <span class="helper">仅限英文、数字、下划线或短横线。</span>
+    </div>
+
+    <div id="win-cred-box" class="cred-box" hidden>
+      <div class="plan-head">
+        <span class="plan-title" id="win-cred-title">节点接入凭证（关闭后不再显示）</span>
+        <span class="mini-badge ok">已签发</span>
+      </div>
+      <div class="cred-field">
+        <span class="field-cap">主控地址</span>
+        <div class="cred-line">
+          <code id="win-cred-url"></code>
+          <button type="button" class="sm" id="win-copy-url">复制</button>
+        </div>
+      </div>
+      <div class="cred-field">
+        <span class="field-cap">节点密钥</span>
+        <div class="cred-line">
+          <code id="win-cred-token"></code>
+          <button type="button" class="sm" id="win-copy-token">复制密钥</button>
+        </div>
+      </div>
+      <div class="cred-field">
+        <span class="field-cap">带密钥启动参数</span>
+        <div class="cred-line">
+          <code id="win-cred-cmd"></code>
+          <button type="button" class="sm" id="win-copy-cmd">复制命令</button>
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- Tab B: 添加 Windows 节点 -->
-  <div id="tab-windows" hidden>
-    <div class="modal-body">
-      <div id="win-lan-warn" class="inline-banner" hidden>
-        <span>内网接口未启动，启动后 Windows 电脑才能连接此 Linux 主机。</span>
-        <button type="button" class="sm primary" id="win-start-lan-btn">立即启动</button>
-      </div>
-
-      <div class="form-section">
-        <div class="section-bar">
-          <span class="section-label">1. 设置 Windows 节点代号</span>
-          <span class="helper">每张物理显卡配一个唯一代号</span>
-        </div>
-        <div class="win-input-row">
-          <input id="win-node-name" type="text" maxlength="48" autocomplete="off" placeholder="例如 win-4090-1 或 pc-a">
-          <button type="button" id="win-create-btn" class="primary">
-            <svg><use href="#key"/></svg>
-            <span>生成接入密钥</span>
-          </button>
-        </div>
-        <span class="helper">仅限英文、数字、下划线或短横线。Windows 端会自动识别本机 NVIDIA 显卡与 Blender，使用 OptiX/CUDA 直跑。</span>
-      </div>
-
-      <div id="win-cred-box" class="cred-box" hidden>
-        <div class="plan-head">
-          <span class="plan-title" id="win-cred-title">节点接入凭证（仅显示本次）</span>
-          <span class="mini-badge ok">已签发</span>
-        </div>
-        <div class="cred-field">
-          <span class="field-cap">Linux 主控地址</span>
-          <div class="cred-line">
-            <code id="win-cred-url"></code>
-            <button type="button" class="sm" id="win-copy-url">复制</button>
-          </div>
-        </div>
-        <div class="cred-field">
-          <span class="field-cap">节点密钥</span>
-          <div class="cred-line">
-            <code id="win-cred-token"></code>
-            <button type="button" class="sm" id="win-copy-token">复制密钥</button>
-          </div>
-        </div>
-        <div class="cred-field">
-          <span class="field-cap">Windows PowerShell 全自动一键安装并启动（推荐）</span>
-          <div class="cred-line">
-            <code id="win-cred-ps"></code>
-            <button type="button" class="sm primary" id="win-copy-ps">复制 PowerShell</button>
-          </div>
-        </div>
-        <div class="cred-field">
-          <span class="field-cap">已有节点目录 / exe 包时的命令行启动</span>
-          <div class="cred-line">
-            <code id="win-cred-cmd"></code>
-            <button type="button" class="sm" id="win-copy-cmd">复制命令</button>
-          </div>
-        </div>
-        <p class="plan-note">也可在 Windows 电脑浏览器打开 <code id="win-cred-guide"></code> 查看完整图文配置步骤，或直接双击 <code>启动渲染节点.bat</code> 粘贴地址和密钥。</p>
-      </div>
-    </div>
-
-    <div class="modal-foot">
-      <span class="modal-foot-info" id="win-foot-info">Windows 节点与 Colab 共用同一渲染队列</span>
-      <div class="modal-foot-actions">
-        <button type="button" id="win-close-btn">完成</button>
-      </div>
+  <div class="modal-foot">
+    <span class="modal-foot-info">子电脑上线后即可在主控台统一远程控制</span>
+    <div class="modal-foot-actions">
+      <button type="button" id="add-done-btn" class="primary">完成</button>
     </div>
   </div>
 </dialog>
@@ -563,7 +372,6 @@
   <h2 id="question"></h2>
   <p id="consequence"></p>
   <ul id="details"></ul>
-  <div id="extra"></div>
   <div class="actions">
     <button id="back" autofocus>取消</button>
     <button id="proceed" class="primary">确认</button>

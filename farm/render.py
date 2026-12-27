@@ -1,4 +1,4 @@
-"""Single-job renderer, usable on Linux, macOS, Windows native GPUs, and personal Colab.
+"""Single-job renderer for Windows/Linux native NVIDIA GPUs and local CPU demo.
 
 Only run trusted inputs locally. For shared jobs, run inside a fresh quota-limited,
 networkless sandbox with no credentials and only the job's files mounted.
@@ -20,10 +20,8 @@ from pathlib import Path
 
 GIB = 1024**3
 KINDS = ("ffmpeg", "blender")
-GPU_TYPES = ("L4", "T4", "G4", "A100", "H100")
 LOCAL_GPU = "LOCAL"
-DEVICES = ("CPU", *GPU_TYPES, LOCAL_GPU)
-G4_PATTERN = r"\b(?:G4|RTX\s+PRO\s+6000\s+Blackwell)\b"
+DEVICES = ("CPU", LOCAL_GPU)
 MAC_BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
 MAX_PIXELS = 8192 * 8192
 MAX_SEQUENCE_FRAMES = 5000
@@ -35,7 +33,7 @@ def is_sequence(options: dict) -> bool:
 
 def validate(kind: str, options: dict, gpu: str) -> None:
     if kind not in KINDS or gpu not in DEVICES:
-        raise ValueError("只支持 ffmpeg / blender 和 CPU / L4 / T4 / G4 / A100 / H100 / LOCAL")
+        raise ValueError("只支持 ffmpeg / blender 和 CPU / LOCAL（本机 NVIDIA GPU）")
     if not isinstance(options, dict):
         raise ValueError("渲染参数必须是合法的 JSON 对象")  # noqa: TRY004 - public validation error
     if kind == "ffmpeg":
@@ -273,22 +271,14 @@ def _verify_gpu(gpu: str, work: Path) -> None:
     else:
         idx = 0
     if idx >= len(names):
-        if gpu == LOCAL_GPU:
-            raise RuntimeError(
-                f"未检测到索引为 {idx} 的本机 NVIDIA GPU，请检查驱动与 nvidia-smi"
-                if raw_idx
-                else "未检测到可用的本机 NVIDIA GPU，请检查驱动与 nvidia-smi"
-            )
-        raise RuntimeError(f"未检测到索引为 {idx} 的 {gpu} 显卡，请检查设备编号")
-    selected = names[idx]
-    if gpu == LOCAL_GPU:
-        if any(bad in selected.lower() for bad in ("no devices", "failed")):
-            raise RuntimeError("未检测到可用的本机 NVIDIA GPU，请检查驱动与 nvidia-smi")
-        return
-    if not re.search(G4_PATTERN if gpu == "G4" else rf"\b{gpu}\b", selected, re.IGNORECASE):
         raise RuntimeError(
-            f"显卡不匹配：所选设备与 {gpu} 不符（检测到 {selected}），请为每个节点单独指定一张 GPU"
+            f"未检测到索引为 {idx} 的本机 NVIDIA GPU，请检查驱动与 nvidia-smi"
+            if raw_idx
+            else "未检测到可用的本机 NVIDIA GPU，请检查驱动与 nvidia-smi"
         )
+    selected = names[idx]
+    if any(bad in selected.lower() for bad in ("no devices", "failed")):
+        raise RuntimeError("未检测到可用的本机 NVIDIA GPU，请检查驱动与 nvidia-smi")
 
 
 def _ffmpeg(gpu: str, src: Path | None, out: Path, height: int) -> list[str]:
@@ -334,9 +324,8 @@ def _ffmpeg(gpu: str, src: Path | None, out: Path, height: int) -> list[str]:
 
 # Executed with Blender's embedded Python. Never interpolate command-line values.
 _BLENDER_SCRIPT = r"""
-import bpy, sys, json, re, os
+import bpy, sys, json, os
 target, source, dest, options_json, probe = sys.argv[sys.argv.index("--")+1:][:5]
-device_pattern = __G4_PATTERN__ if target == "G4" else rf"\b{target}\b"
 options = json.loads(options_json)
 engine = options.get("engine", "cycles")
 if probe == "smoke":
@@ -359,7 +348,7 @@ if engine == "cycles":
     settings.engine = "CYCLES"
     if target == "CPU":
         scene.cycles.device = "CPU"
-    elif target == "LOCAL":
+    else:
         prefs = bpy.context.preferences.addons["cycles"].preferences
         devices = []
         for backend in ("OPTIX", "CUDA"):
@@ -386,18 +375,6 @@ if engine == "cycles":
         if not prefs.has_active_device() or any(d.use and d.type == "CPU" for d in prefs.devices):
             raise RuntimeError("Unable to enable local NVIDIA GPU without CPU fallback")
         scene.cycles.device = "GPU"
-    else:
-        prefs = bpy.context.preferences.addons["cycles"].preferences
-        prefs.compute_device_type = "CUDA"
-        prefs.refresh_devices()
-        devices = [d for d in prefs.devices if d.type == "CUDA"]
-        if len(devices)!=1 or not re.search(device_pattern, devices[0].name, re.I):
-            raise RuntimeError(f"Requested CUDA device {target} unavailable or not isolated")
-        for d in prefs.devices:
-            d.use = d.type == "CUDA"
-        if not prefs.has_active_device() or prefs.has_multi_device() or any(d.use and d.type != "CUDA" for d in prefs.devices):
-            raise RuntimeError("Unable to enable CUDA without CPU fallback")
-        scene.cycles.device = "GPU"
     scene.cycles.samples = samples
     scene.cycles.shading_system = False
     scene.cycles.use_layer_samples = "IGNORE"
@@ -418,8 +395,8 @@ else:
         renderer = gpu.platform.renderer_get()
     except Exception as exc:
         raise RuntimeError(f"{engine} requires a working headless GPU graphics context (NVIDIA EGL)") from exc
-    if "NVIDIA" not in vendor.upper() or (target != "LOCAL" and not re.search(device_pattern, renderer, re.I)):
-        raise RuntimeError(f"{engine} requires NVIDIA {target} graphics, detected {vendor} {renderer}")
+    if "NVIDIA" not in vendor.upper():
+        raise RuntimeError(f"{engine} requires NVIDIA graphics, detected {vendor} {renderer}")
     if engine == "eevee":
         try:
             settings.engine = "BLENDER_EEVEE"
@@ -473,9 +450,7 @@ if source or probe == "smoke":
         settings.filepath = dest
         if "FINISHED" not in bpy.ops.render.render(write_still=True):
             raise RuntimeError("Render failed")
-""".replace("__G4_PATTERN__", repr(G4_PATTERN)).replace(
-    "__MAX_SEQUENCE_FRAMES__", str(MAX_SEQUENCE_FRAMES)
-)
+""".replace("__MAX_SEQUENCE_FRAMES__", str(MAX_SEQUENCE_FRAMES))
 
 
 def _blender(gpu: str, src: Path | None, out: Path, options: dict, *, smoke: bool = False) -> list[str]:

@@ -1,4 +1,4 @@
-"""Private network API. The server never loads cm or runs a renderer."""
+"""Private network API for the LAN Blender render farm."""
 
 import asyncio
 import hashlib
@@ -29,18 +29,19 @@ from .hub import PROBE, ROOT, lan_subnet, private
 from .render import is_sequence, validate
 from .store import GIB, Queue, show
 
+APP_VERSION = "0.3.0"
 STATIC = Path(__file__).with_name("static")
 WINDOWS_BUNDLE_FILES = (
     "farm/__init__.py",
     "farm/render.py",
     "farm/worker.py",
     "windows/run_worker.py",
-    "windows/启动渲染节点.bat",
     "windows/README-Windows节点.md",
 )
-Card = Literal["CPU", "T4", "L4", "G4", "A100", "H100", "LOCAL"]
+Card = Literal["CPU", "LOCAL"]
 Kind = Literal["blender", "ffmpeg"]
 JobID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+CmdID = Annotated[str, Field(pattern=r"^[0-9a-f]{24}$")]
 Lease = Annotated[str, Header(alias="X-Lease", pattern=r"^[0-9a-f]{48}$")]
 binary = {
     "requestBody": {
@@ -56,7 +57,7 @@ class Job(BaseModel):
     name: str
     kind: Kind
     status: Literal["queued", "running", "succeeded", "failed", "cancelled"]
-    gpu: Literal["auto", "CPU", "T4", "L4", "G4", "A100", "H100", "LOCAL"]
+    gpu: Literal["auto", "CPU", "LOCAL"]
     assigned_gpu: Card | None
     attempts: int
     created_at: float
@@ -71,7 +72,19 @@ class Claim(BaseModel):
     gpu: Card
     kinds: list[Kind] = Field(min_length=1, max_length=2)
     label: str = Field(default="", max_length=96)
-    platform: Literal["", "windows", "linux", "macos", "colab"] = ""
+    platform: Literal["", "windows", "linux", "macos"] = ""
+    blender: str = Field(default="", max_length=128)
+    disk_free_gb: float = Field(default=0.0, ge=0.0, le=1_000_000.0)
+    version: str = Field(default="", max_length=32)
+    uptime_sec: float = Field(default=0.0, ge=0.0)
+    last_cleanup: float = Field(default=0.0, ge=0.0)
+    paused: bool | None = None
+    status_note: str | None = Field(default=None, max_length=240)
+
+
+class CommandAck(BaseModel):
+    ok: bool = True
+    message: str = Field(default="", max_length=240)
 
 
 class Enroll(BaseModel):
@@ -201,6 +214,29 @@ def _lan_allowed(request, network, subnet):
     )
 
 
+def _find_windows_exe(state_dir: Path) -> Path | None:
+    for candidate in (state_dir / "render-node.exe", ROOT / "dist" / "render-node.exe"):
+        if candidate.is_file() and candidate.stat().st_size > 0:
+            return candidate
+    return None
+
+
+_EXE_HASH_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _exe_sha256(path: Path) -> str:
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in _EXE_HASH_CACHE:
+        h = hashlib.sha256()
+        with path.open("rb") as f:
+            while chunk := f.read(1024 * 1024):
+                h.update(chunk)
+        _EXE_HASH_CACHE.clear()
+        _EXE_HASH_CACHE[key] = h.hexdigest()
+    return _EXE_HASH_CACHE[key]
+
+
 def create_app(directory=None, mode=None, network=None, *, lan=False):
     mode = mode or os.environ.get("FARM_MODE", "team")
     desktop = bool(network and mode == "mine")
@@ -208,13 +244,7 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         raise ValueError("仅个人桌面模式可以启用内网直接访问")
     subnet = lan_subnet(network[0]) if lan else None
     InputKind = Literal["blender"] if desktop else Kind
-    InputGPU = (
-        Literal["auto", "LOCAL", "L4", "T4", "G4", "A100", "H100"]
-        if lan
-        else Literal["auto", "L4", "T4", "G4", "A100", "H100"]
-        if mode == "mine"
-        else Literal["auto", "LOCAL", "L4", "T4", "CPU", "G4", "A100", "H100"]
-    )
+    InputGPU = Literal["auto"] if mode == "mine" else Literal["auto", "LOCAL", "CPU"]
     q = Queue(Path(directory or os.environ.get("FARM_STATE", ".state/team")))
 
     @asynccontextmanager
@@ -237,13 +267,13 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
                 await task
 
     app = FastAPIOffline(
-        title="渲染农场 · 我的设备" if mode == "mine" else "渲染农场 · 成员接口",
+        title="渲染农场 · 局域网集群" if mode == "mine" else "渲染农场 · 成员接口",
         version="1.0",
         lifespan=lifespan,
         description=(
-            "本人同一网段的电脑直接调用并共用任务队列。auto 在已接入的 L4 / T4 / G4 / A100 / H100 间分配。查看 [Agent 调用说明](/agent.md)。"
+            "局域网同网段电脑直接提交整镜头 Blender 连渲任务，由在线 Windows / 本机 NVIDIA 显卡节点自动并行渲染并打包 ZIP 返回。查看 [Agent 调用说明](/agent.md)。"
             if lan
-            else "仅供本人的设备使用。主控机用本机密钥，其他电脑先配对。auto 在已绑定的 L4 / T4 / G4 / A100 / H100 间分配，实际设备在渲染时检查。"
+            else "仅供本人的设备使用。auto 在已接入的局域网 NVIDIA 显卡节点间分配。"
             if mode == "mine"
             else "在 Authorize 中输入成员密钥。先看节点，再上传文件。auto 只分配 GPU，本机试跑请选择 CPU。"
         )
@@ -325,65 +355,33 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
     def windows_setup():
         return FileResponse(STATIC / "windows.html")
 
-    @app.get("/windows/install.ps1", include_in_schema=False, response_class=PlainTextResponse)
-    def windows_install_script(request: Request, download: int = Query(0, ge=0, le=1)):
+    @app.get("/windows/exe-info", include_in_schema=False)
+    def windows_exe_info(request: Request):
         scheme = "http" if lan else ("https" if network else request.url.scheme)
         base = f"{scheme}://{network[0]}:{network[1]}" if network else str(request.base_url).rstrip("/")
-        script = (ROOT / "windows" / "install.ps1").read_text(encoding="utf-8-sig").replace("{{BASE}}", base)
-        # Keep BOM only for downloaded .ps1 files (PowerShell 5.1 -File); omit for irm | iex.
-        return ("\ufeff" + script) if download else script
+        exe = _find_windows_exe(q.path)
+        if not exe:
+            return {"available": False, "version": APP_VERSION, "size": 0, "sha256": "", "url": base}
+        return {
+            "available": True,
+            "version": APP_VERSION,
+            "size": exe.stat().st_size,
+            "sha256": _exe_sha256(exe),
+            "url": f"{base}/windows/render-node.exe",
+        }
 
-    @app.get("/windows/setup.bat", include_in_schema=False)
-    def windows_setup_bat(request: Request, device: int = Query(0, ge=0, le=15)):
-        scheme = "http" if lan else ("https" if network else request.url.scheme)
-        base = f"{scheme}://{network[0]}:{network[1]}" if network else str(request.base_url).rstrip("/")
-        dev_prefix = f"$env:FARM_DEVICE='{device}'; " if device else ""
-        ps_cmd = (
-            "$env:FARM_SETUP_BAT='1'; "
-            f"{dev_prefix}"
-            "$p = New-Object System.Net.WebProxy; "
-            "[System.Net.WebRequest]::DefaultWebProxy = $p; "
-            "try { "
-            "$f = Join-Path $env:TEMP 'render-node-install.ps1'; "
-            "$wc = New-Object System.Net.WebClient; "
-            "$wc.Proxy = $p; "
-            "$wc.Encoding = [System.Text.Encoding]::UTF8; "
-            f"$s = $wc.DownloadString('{base}/windows/install.ps1'); "
-            "[System.IO.File]::WriteAllText($f, $s, (New-Object System.Text.UTF8Encoding($true))); "
-            "& $f; exit $LASTEXITCODE "
-            "} catch { "
-            "$msg = $_.Exception.Message; "
-            "Write-Host ('[ERROR] ' + $msg) -ForegroundColor Red; "
-            "try { "
-            "$b = @{hostname=$env:COMPUTERNAME;step='download_script';status='failed';"
-            "message=$msg;detail=($_ | Out-String);source='script'} | ConvertTo-Json -Compress; "
-            f"Invoke-RestMethod -Method Post -Uri '{base}/windows/report' "
-            "-ContentType 'application/json; charset=utf-8' "
-            "-Body ([System.Text.Encoding]::UTF8.GetBytes($b)) -TimeoutSec 5 | Out-Null "
-            "} catch {} "
-            "exit 1 }"
-        )
-        bat = (
-            "@echo off\r\n"
-            "setlocal\r\n"
-            "title Render Farm Windows Node Setup\r\n"
-            f"echo Connecting to {base} ...\r\n"
-            f'powershell -NoProfile -ExecutionPolicy Bypass -Command "{ps_cmd}"\r\n'
-            "if errorlevel 1 (\r\n"
-            "  echo.\r\n"
-            f"  echo Setup failed. You can also view/submit errors at {base}/windows\r\n"
-            "  pause\r\n"
-            ")\r\n"
-        )
-        return Response(
-            content=bat.encode("ascii"),
+    @app.get("/windows/render-node.exe", include_in_schema=False)
+    def windows_exe_download():
+        exe = _find_windows_exe(q.path)
+        if not exe:
+            raise HTTPException(
+                404,
+                "主控机尚未缓存 render-node.exe。请在主控管理端点击「拉取最新 Windows EXE」或从 GitHub Releases 下载。",
+            )
+        return FileResponse(
+            exe,
+            filename="render-node.exe",
             media_type="application/octet-stream",
-            headers={
-                "Content-Disposition": (
-                    'attachment; filename="setup-render-node.bat"; '
-                    "filename*=UTF-8''%E6%8E%A5%E5%85%A5%E6%B8%B2%E6%9F%93%E8%8A%82%E7%82%B9.bat"
-                )
-            },
         )
 
     @app.get("/windows/bundle.zip", include_in_schema=False)
@@ -391,7 +389,9 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for rel in WINDOWS_BUNDLE_FILES:
-                zf.write(ROOT / rel, rel)
+                p = ROOT / rel
+                if p.is_file():
+                    zf.write(p, rel)
         return Response(
             content=buf.getvalue(),
             media_type="application/zip",
@@ -556,7 +556,14 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         request: Request,
         kind: InputKind = "blender",
         name: str = Query(min_length=1, max_length=140, description="带扩展名的文件名，例 scene.blend"),
-        gpu: InputGPU = "auto",
+        gpu: Annotated[
+            InputGPU,
+            Query(
+                description="任务分配完全由主控服务统一调度，调用方无权指定节点或设备（仅支持 auto）"
+                if mode == "mine"
+                else "目标设备，auto 仅分配 GPU，本机试跑选 CPU"
+            ),
+        ] = "auto",
         engine: Literal["cycles", "eevee", "workbench"] = Query(
             "cycles", description="默认 Cycles CUDA。EEVEE 和 Workbench 还需要后台图形环境"
         ),
@@ -609,7 +616,7 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
             "frame_step": frame_step,
             "all_frames": all_frames,
         }
-        if set(request.query_params) - {
+        extra_params = set(request.query_params) - {
             "name",
             "kind",
             "gpu",
@@ -618,14 +625,18 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
             "engine",
             "height",
             *fields,
-        }:
+        }
+        if extra_params:
+            if extra_params & {"node", "worker", "target", "host", "device", "priority", "assign", "schedule"}:
+                raise HTTPException(422, "任务分配完全由主控服务控制，调用方无权指定节点或调度参数")
             raise HTTPException(422, "不支持的参数，请查看 /docs")
         if network and mode == "mine" and kind != "blender":
             raise HTTPException(422, "个人管理端仅接收 Blender 场景")
         if any(ord(c) < 32 or c in "/\\" for c in name):
             raise HTTPException(422, "文件名不能含目录或控制字符")
-        if mode == "mine" and gpu == "CPU":
-            raise HTTPException(422, "个人 Colab 队列仅支持 GPU")
+        if mode == "mine":
+            # Coordinator exclusively controls all scheduling in mine/LAN mode.
+            gpu = "auto"
         suffix = Path(name).suffix.lower()
         if kind == "ffmpeg":
             if any(v is not None for v in fields.values()) or engine != "cycles":
@@ -672,7 +683,7 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
                 }
             )
             try:
-                validate("blender", options, "L4" if gpu == "auto" else gpu)
+                validate("blender", options, "LOCAL" if gpu == "auto" else gpu)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         with q.db() as db:
@@ -726,8 +737,28 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
             )
 
     @app.post("/internal/claim", include_in_schema=False)
-    def claim(node: Claim, name=Depends(worker)):
-        return q.claim(name, node.gpu, node.kinds, label=node.label, platform=node.platform)
+    def claim(request: Request, node: Claim, name=Depends(worker)):
+        peer = request.client.host if request.client else ""
+        return q.claim(
+            name,
+            node.gpu,
+            node.kinds,
+            label=node.label,
+            platform=node.platform,
+            ip=peer,
+            blender=node.blender,
+            disk_free_gb=node.disk_free_gb,
+            version=node.version,
+            uptime_sec=node.uptime_sec,
+            last_cleanup=node.last_cleanup,
+            paused=node.paused,
+            status_note=node.status_note,
+        )
+
+    @app.post("/internal/command/{cmd_id}/ack", include_in_schema=False)
+    def command_ack(cmd_id: CmdID, ack: CommandAck, name=Depends(worker)):
+        q.ack_command(name, cmd_id, ok=ack.ok, message=ack.message)
+        return {"ok": True}
 
     @app.get("/internal/{job_id}/source", include_in_schema=False)
     def source(job_id: JobID, lease: Lease, name=Depends(worker)):

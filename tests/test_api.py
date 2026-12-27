@@ -43,7 +43,7 @@ def submit(api, *, who="alice", expected=202, **params):
     return response.json()
 
 
-def claim(api, who="w1", gpu="L4", kinds=("ffmpeg",)):
+def claim(api, who="w1", gpu="LOCAL", kinds=("ffmpeg",)):
     client, _, headers = api
     response = client.post("/internal/claim", json={"gpu": gpu, "kinds": kinds}, headers=headers[who])
     assert response.status_code == 200, response.text
@@ -72,7 +72,7 @@ def test_documentation_and_roles(api):
     assert client.get("/v1/jobs").status_code == 401
     assert client.get("/v1/pool", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/v1/jobs", headers=h["w1"]).status_code == 403
-    invalid = client.post("/internal/claim", headers=h["bob"], json={"gpu": "T4", "kinds": ["ffmpeg"]})
+    invalid = client.post("/internal/claim", headers=h["bob"], json={"gpu": "LOCAL", "kinds": ["ffmpeg"]})
     assert invalid.status_code == 403
     submit(api, who="w1", expected=403)
 
@@ -87,14 +87,14 @@ def test_lifecycle_and_owner_isolation(api):
     assert client.get("/v1/jobs", headers=h["bob"]).json() == []
     assert client.get(url, headers=h["bob"]).status_code == 404
     assert client.delete(url, headers=h["bob"]).status_code == 404
-    item = claim(api, gpu="T4")
+    item = claim(api, gpu="LOCAL")
     assert item["id"] == job and item["options"] == {"height": 720}
     assert "owner" not in item and "name" not in item
     running = client.get(url, headers=h["alice"]).json()
-    assert running["status"] == "running" and running["assigned_gpu"] == "T4"
+    assert running["status"] == "running" and running["assigned_gpu"] == "LOCAL"
     assert not {"worker", "lease", "owner"}.intersection(running.keys())
     node = client.get("/v1/pool", headers=h["bob"]).json()["nodes"][0]
-    assert node == {"gpu": "T4", "kinds": ["ffmpeg"], "busy": True}
+    assert node == {"gpu": "LOCAL", "kinds": ["ffmpeg"], "busy": True}
     source = f"/internal/{job}/source"
     assert client.get(source, headers=lease(api, item)).content == b"source"
     assert client.get(source, headers=lease(api, item, "w2")).status_code == 409
@@ -112,17 +112,16 @@ def test_lifecycle_and_owner_isolation(api):
 
 def test_matching_and_busy_worker(api):
     client, _, h = api
-    a = submit(api, gpu="L4", kind="blender", name="场景.blend", frame=4)
-    b = submit(api, gpu="T4")
+    a = submit(api, gpu="LOCAL", kind="blender", name="场景.blend", frame=4)
+    b = submit(api, gpu="CPU")
     c = submit(api)
-    assert claim(api, gpu="CPU") is None
-    assert claim(api, gpu="T4", kinds=["blender"]) is None
-    picked = claim(api, gpu="L4")
+    assert claim(api, gpu="CPU", kinds=["blender"]) is None
+    picked = claim(api, gpu="LOCAL")
     assert picked["id"] == c["id"]
-    assert claim(api, gpu="L4", kinds=["blender"]) is None
-    assert claim(api, who="w2", gpu="T4")["id"] == b["id"]
+    assert claim(api, gpu="LOCAL", kinds=["blender"]) is None
+    assert claim(api, who="w2", gpu="CPU")["id"] == b["id"]
     assert finish(api, picked).status_code == 200
-    scene = claim(api, gpu="L4", kinds=["blender"])
+    scene = claim(api, gpu="LOCAL", kinds=["blender"])
     assert scene["id"] == a["id"] and scene["options"] == {"frame": 4, "samples": 32}
     assert finish(api, scene).status_code == 200
     response = client.get(f"/v1/jobs/{scene['id']}/result", headers=h["alice"])
@@ -208,7 +207,7 @@ def test_retention_cleanup_and_restart(api, clock):
     restarted.maintain(startup=True)
     assert not partial.exists()
     assert (q.files / f"{pending}.src").read_bytes() == b"source"
-    assert restarted.claim("w2", "T4", ["ffmpeg"])["id"] == pending
+    assert restarted.claim("w2", "LOCAL", ["ffmpeg"])["id"] == pending
 
 
 def test_user_quota_revoke_and_rotation(api):

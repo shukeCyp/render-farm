@@ -6,7 +6,7 @@
 
 1. 打开服务根地址，在“连接渲染农场”粘贴密钥。刷新页面需要重新输入。
 2. 选择视频转码或单帧渲染，拖入一个文件。视频支持 MP4、MOV，Blender 请先执行“文件 → 外部数据 → 打包资源”并保存。
-3. 可以选 L4、T4 或自动匹配。CPU 仅在明确选择且有 CPU 节点时使用。页面会提示没有匹配节点的情况，此时提交的任务将等待。
+3. 默认自动由主控调度分配（`auto`）；本机试跑可选 `CPU`。页面会提示没有匹配节点的情况，此时提交的任务将等待。
 4. 点击“提交任务”，在“我的任务”查看状态、取消未完成任务或下载结果。界面每隔约 5 秒刷新。完成后请在 72 小时内下载。
 
 ## 我想接入程序
@@ -32,7 +32,7 @@ POST 直接发送原始文件作为请求体，须带 `Content-Type: application
 |---|---|
 | kind | 视频用 ffmpeg，单帧默认 blender |
 | name | 必填。最多 140 字符，含扩展名的原始文件名，不含目录 |
-| gpu | 默认 auto。只匹配 L4 / T4，也可明确指定 L4、T4、CPU |
+| gpu | 默认 auto（由主控分配至在线 NVIDIA 节点），团队/试跑模式可选 LOCAL 或 CPU |
 | height | 视频使用 0 表示原高度，或设为 720、1080、2160 作为高度上限，不放大，按偶数对齐 |
 | frame | 仅 Blender。1–1048574，默认 1 |
 | samples | 仅 Blender。1–4096，默认 32。Workbench 只接受 1、5、8、11、16、32 |
@@ -50,7 +50,7 @@ POST 直接发送原始文件作为请求体，须带 `Content-Type: application
 
 ```bash
 python3 client.py --url https://render.example.com --gpu auto --height 1080 input.mov final.mp4
-python3 client.py --url https://render.example.com --gpu L4 --frame 12 --samples 64 scene.blend frame12.png
+python3 client.py --url https://render.example.com --gpu auto --frame 12 --samples 64 scene.blend frame12.png
 ```
 
 ### curl 示例
@@ -66,7 +66,7 @@ render_request "$BASE/v1/pool"
 render_request -H 'Content-Type: application/octet-stream' -X POST --upload-file clip.mov \
   "$BASE/v1/jobs?kind=ffmpeg&gpu=auto&height=1080&name=clip.mov"
 render_request -H 'Content-Type: application/octet-stream' -X POST --upload-file scene.blend \
-  "$BASE/v1/jobs?kind=blender&gpu=T4&frame=1&samples=32&name=scene.blend"
+  "$BASE/v1/jobs?kind=blender&gpu=auto&frame=1&samples=32&name=scene.blend"
 ID=替换为返回的32位id
 render_request "$BASE/v1/jobs/$ID"
 # 成功后下载。单帧文件改用 .png 扩展名

@@ -1,8 +1,8 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "渲染农场 · 我的设备",
-    "description": "本人同一网段的电脑直接调用并共用任务队列。auto 在已接入的 LOCAL / L4 / T4 / G4 / A100 / H100 间分配。查看 [Agent 调用说明](/agent.md)。可排队等待节点，结果保留 72 小时。时间为 Unix 秒。仅提交有权处理的可信素材。",
+    "title": "渲染农场 · 局域网集群",
+    "description": "局域网同网段电脑直接提交整镜头 Blender 连渲任务，由在线 Windows / 本机 NVIDIA 显卡节点自动并行渲染并打包 ZIP 返回。查看 [Agent 调用说明](/agent.md)。可排队等待节点，结果保留 72 小时。时间为 Unix 秒。仅提交有权处理的可信素材。",
     "version": "1.0"
   },
   "paths": {
@@ -78,7 +78,7 @@
           "任务"
         ],
         "summary": "上传一个任务",
-        "description": "上传已打包的 .blend（最大 1 GiB），渲染单帧 PNG。个人桌面版只接受 Blender 任务。",
+        "description": "上传已打包的 .blend（最大 1 GiB），单进程整镜头或帧段连渲并打包 ZIP 返回。",
         "operationId": "submit_v1_jobs_post",
         "parameters": [
           {
@@ -110,19 +110,13 @@
             "in": "query",
             "required": false,
             "schema": {
-              "enum": [
-                "auto",
-                "LOCAL",
-                "L4",
-                "T4",
-                "G4",
-                "A100",
-                "H100"
-              ],
+              "const": "auto",
               "type": "string",
+              "description": "任务分配完全由主控服务统一调度，调用方无权指定节点或设备（仅支持 auto）",
               "default": "auto",
               "title": "Gpu"
-            }
+            },
+            "description": "任务分配完全由主控服务统一调度，调用方无权指定节点或设备（仅支持 auto）"
           },
           {
             "name": "engine",
@@ -285,11 +279,69 @@
               "type": "integer",
               "maximum": 1048574,
               "minimum": 1,
-              "description": "Blender 帧号",
+              "description": "连渲起始帧（需与 frame_end 同时使用；省略则按场景起止帧整镜头连渲）",
               "default": 1,
               "title": "Frame"
             },
-            "description": "Blender 帧号"
+            "description": "连渲起始帧（需与 frame_end 同时使用；省略则按场景起止帧整镜头连渲）"
+          },
+          {
+            "name": "frame_end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 1048574,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "连渲结束帧；设置后在同进程内连续渲染 frame..frame_end 并打包为 ZIP 返回",
+              "title": "Frame End"
+            },
+            "description": "连渲结束帧；设置后在同进程内连续渲染 frame..frame_end 并打包为 ZIP 返回"
+          },
+          {
+            "name": "frame_step",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 100,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "连渲帧步长（默认 1）",
+              "title": "Frame Step"
+            },
+            "description": "连渲帧步长（默认 1）"
+          },
+          {
+            "name": "all_frames",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "内网模式默认 true，按场景自带起止帧在单进程内整镜头连渲并打包为 ZIP 返回（与 frame_end 互斥）",
+              "title": "All Frames"
+            },
+            "description": "内网模式默认 true，按场景自带起止帧在单进程内整镜头连渲并打包为 ZIP 返回（与 frame_end 互斥）"
           },
           {
             "name": "samples",
@@ -499,7 +551,7 @@
         ],
         "responses": {
           "200": {
-            "description": "单帧 RGBA PNG",
+            "description": "整镜头 / 帧段 PNG 序列 ZIP",
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -575,11 +627,6 @@
             "enum": [
               "auto",
               "CPU",
-              "T4",
-              "L4",
-              "G4",
-              "A100",
-              "H100",
               "LOCAL"
             ],
             "title": "Gpu"
@@ -590,11 +637,6 @@
                 "type": "string",
                 "enum": [
                   "CPU",
-                  "T4",
-                  "L4",
-                  "G4",
-                  "A100",
-                  "H100",
                   "LOCAL"
                 ]
               },
@@ -677,11 +719,6 @@
             "type": "string",
             "enum": [
               "CPU",
-              "T4",
-              "L4",
-              "G4",
-              "A100",
-              "H100",
               "LOCAL"
             ],
             "title": "Gpu"

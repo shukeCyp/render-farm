@@ -23,9 +23,20 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .render import DEVICES, GIB, KINDS, LOCAL_GPU, _binary, detect_nvidia_gpu, is_sequence, validate
+from .render import (
+    DEVICES,
+    GIB,
+    KINDS,
+    LOCAL_GPU,
+    MAX_INPUT_BYTES,
+    MAX_OUTPUT_BYTES,
+    _binary,
+    detect_nvidia_gpu,
+    is_sequence,
+    validate,
+)
 
-WORKER_VERSION = "0.3.2"
+WORKER_VERSION = "0.3.3"
 IMAGE = "render-node:1"
 JOB_TIMEOUT = 2 * 3600
 CLEANUP_INTERVAL = 1800  # Periodic local work-dir sweep every 30 minutes when idle.
@@ -60,7 +71,7 @@ def command(args, kind, folder=None, job=None, container=None):
             "--cpus=4",
             "--pids-limit=384",
             "--ulimit",
-            f"fsize={2 * GIB}:{2 * GIB}",
+            f"fsize={MAX_OUTPUT_BYTES}:{MAX_OUTPUT_BYTES}",
             "--tmpfs=/tmp:rw,nosuid,nodev,size=1g",
             "--user",
             f"{os.getuid()}:{os.getgid()}",
@@ -285,7 +296,7 @@ def process(client, args, job, work_root: Path | None = None):
         or not re.fullmatch("[0-9a-f]{32}", str(job.get("id", "")))
         or not isinstance(job.get("lease"), str)
         or type(job.get("input_bytes")) is not int
-        or not 0 < job["input_bytes"] <= GIB
+        or not 0 < job["input_bytes"] <= MAX_INPUT_BYTES
     ):
         raise ValueError("调度器返回了无效的任务")
     base = "/internal/" + job["id"]
@@ -311,11 +322,15 @@ def process(client, args, job, work_root: Path | None = None):
         dest = folder / "out" / f"output.{out_ext}"
         error = "transfer"
         try:
-            with client.stream("GET", base + "/source", headers=headers) as r, source.open("xb") as f:
+            transfer_timeout = httpx.Timeout(60.0, read=300.0, write=300.0)
+            with (
+                client.stream("GET", base + "/source", headers=headers, timeout=transfer_timeout) as r,
+                source.open("xb") as f,
+            ):
                 r.raise_for_status()
                 for chunk in r.iter_bytes(1024**2):
                     if lost.is_set():
-                        return
+                        return False
                     if f.tell() + len(chunk) > job["input_bytes"]:
                         raise ValueError("无效输入长度")
                     f.write(chunk)
@@ -325,7 +340,7 @@ def process(client, args, job, work_root: Path | None = None):
             if not error and not lost.is_set():
                 if dest.is_symlink() or not dest.is_file() or not dest.stat().st_size:
                     error = "render"
-                elif dest.stat().st_size > 2 * GIB:
+                elif dest.stat().st_size > MAX_OUTPUT_BYTES:
                     error = "large"
                 else:
                     with dest.open("rb") as f:
@@ -337,6 +352,7 @@ def process(client, args, job, work_root: Path | None = None):
                                 "Content-Type": "application/octet-stream",
                                 "Content-Length": str(dest.stat().st_size),
                             },
+                            timeout=transfer_timeout,
                         ).raise_for_status()
                     elapsed = time.monotonic() - started
                     print(f"完成 {job['id'][:8]}（用时 {elapsed:.1f}s）", flush=True)

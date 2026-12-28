@@ -26,7 +26,7 @@
 
 ### 上传参数
 
-POST 直接发送原始文件作为请求体，须带 `Content-Type: application/octet-stream` 和准确的 `Content-Length`。参数放在 URL 查询串，文件名按 UTF-8 编码。单个输入不超过 1 GiB，结果不超过 2 GiB，每人最多同时排队或运行 5 个任务。请只提交有权处理且可信的素材。
+POST 直接发送原始文件作为请求体，须带 `Content-Type: application/octet-stream` 和准确的 `Content-Length`。参数放在 URL 查询串，文件名按 UTF-8 编码。单个输入不超过 32 GiB，结果不超过 32 GiB，每人最多同时排队或运行 5 个任务。请只提交有权处理且可信的素材。
 
 | 参数 | 取值 |
 |---|---|

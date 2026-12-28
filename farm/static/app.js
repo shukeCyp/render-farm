@@ -10,8 +10,8 @@
     month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
   });
   const fileTypes = {
-    ffmpeg: { accept: ".mp4,.mov", hint: "MP4 / MOV · 最大 1 GiB", output: "FFmpeg 转码 · 输出 H.264 MP4" },
-    blender: { accept: ".blend", hint: "已打包的 .blend · 最大 1 GiB", output: "Blender · 整镜头 / 帧段单进程连渲，输出 PNG 序列 ZIP" },
+    ffmpeg: { accept: ".mp4,.mov", hint: "MP4 / MOV · 最大 32 GiB", output: "FFmpeg 转码 · 输出 H.264 MP4" },
+    blender: { accept: ".blend", hint: "已打包的 .blend · 最大 32 GiB", output: "Blender · 整镜头 / 帧段单进程连渲，输出 PNG 序列 ZIP" },
   };
   const engines = { cycles: "Cycles", eevee: "EEVEE", workbench: "Workbench" };
   let session = null;
@@ -243,8 +243,8 @@
     if (next) {
       if (!type.accept.split(",").some(ext => next.name.toLowerCase().endsWith(ext)))
         message("job-error", "文件类型不符，请选择 " + type.accept.replace(",", " 或 ") + " 文件。");
-      else if (!next.size || next.size > 1024 ** 3)
-        message("job-error", "文件不能为空，最大支持 1 GiB。");
+      else if (!next.size || next.size > 32 * 1024 ** 3)
+        message("job-error", "文件不能为空，最大支持 32 GiB。");
       else if ([...next.name].length > 140)
         message("job-error", "文件名最多 140 个字符，请缩短后重试。");
       else file = next;

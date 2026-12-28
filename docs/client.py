@@ -52,8 +52,8 @@ def main():
     if not args.output.parent.is_dir():
         parser.error("输出目录不存在")
     size = args.input.stat().st_size
-    if not 0 < size <= 1024**3:
-        parser.error("输入文件不能为空或超过 1 GiB")
+    if not 0 < size <= 32 * 1024**3:
+        parser.error("输入文件不能为空或超过 32 GiB")
     token = args.key.read_text().strip() if args.key else getpass.getpass("请输入成员密钥 ").strip()
     headers = {"Authorization": "Bearer " + token}
 

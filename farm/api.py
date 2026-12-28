@@ -27,9 +27,9 @@ from pydantic import BaseModel, Field
 
 from .hub import PROBE, ROOT, lan_subnet, private
 from .render import is_sequence, validate
-from .store import GIB, Queue, show
+from .store import GIB, MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, Queue, show
 
-APP_VERSION = "0.3.2"
+APP_VERSION = "0.3.3"
 STATIC = Path(__file__).with_name("static")
 WINDOWS_BUNDLE_FILES = (
     "farm/__init__.py",
@@ -153,13 +153,13 @@ class Pool(BaseModel):
 errors = {
     "render": "渲染失败，请检查输入格式、素材是否打包和节点日志",
     "timeout": "渲染超时，请降低采样数或缩短素材",
-    "large": "输出超过 2 GiB，请分段提交或降低分辨率",
+    "large": "输出超过 32 GiB，请分段提交或降低分辨率",
     "transfer": "传输失败，请检查网络或剩余空间",
 }
 
 
 @asynccontextmanager
-async def upload(request, q, maximum):
+async def upload(request, q, maximum, *, incoming=False):
     if request.headers.get("content-type", "").split(";")[0].lower() != "application/octet-stream":
         raise HTTPException(415, "请直接上传 application/octet-stream 文件")
     length = request.headers.get("content-length")
@@ -176,12 +176,12 @@ async def upload(request, q, maximum):
     if shutil.disk_usage(q.files).free < size + reserved + GIB:
         raise HTTPException(507, "调度机磁盘空间不足")
     with q.db() as db:
-        q.space(db, size + reserved, incoming=maximum == GIB)
+        q.space(db, size + reserved, incoming=incoming)
     part = q.files / (secrets.token_hex(16) + ".part")
     reservations[part] = size
     try:
         total = 0
-        async with asyncio.timeout(3600), await anyio.open_file(part, "xb") as f:
+        async with asyncio.timeout(7200), await anyio.open_file(part, "xb") as f:
             async for chunk in request.stream():
                 total += len(chunk)
                 if total > size:
@@ -565,7 +565,7 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         summary="上传一个任务",
         tags=["任务"],
         openapi_extra=binary,
-        responses={413: {"description": "空文件或超过 1 GiB"}, 429: {"description": "已有 5 个活跃任务"}},
+        responses={413: {"description": "空文件或超过 32 GiB"}, 429: {"description": "已有 5 个活跃任务"}},
     )
     async def submit(
         request: Request,
@@ -619,7 +619,7 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         samples: int = Query(32, ge=1, le=4096, description="采样数。Workbench 支持 1、5、8、11、16、32"),
         owner=Depends(member),
     ) -> Job:
-        """上传已打包的 .blend（最大 1 GiB），单进程整镜头或帧段连渲并打包 ZIP 返回。"""
+        """上传已打包的 .blend（最大 32 GiB），单进程整镜头或帧段连渲并打包 ZIP 返回。"""
         fields = {
             "width": width,
             "scale": scale,
@@ -703,7 +703,7 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
                 raise HTTPException(422, str(exc)) from exc
         with q.db() as db:
             q.capacity(db, owner)
-        async with upload(request, q, GIB) as part:
+        async with upload(request, q, MAX_INPUT_BYTES, incoming=True) as part:
             if not lan and member(request, await bearer(request)) != owner:
                 raise HTTPException(403, "身份已变更")
             return q.submit(owner, name, kind, gpu, options, part)
@@ -800,7 +800,7 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
     async def finish(request: Request, job_id: JobID, lease: Lease, name=Depends(worker)):
         with q.db() as db:
             q.leased(db, name, job_id, lease)
-        async with upload(request, q, 2 * GIB) as part:
+        async with upload(request, q, MAX_OUTPUT_BYTES, incoming=False) as part:
             if lan:
                 lan_worker(request)
             else:

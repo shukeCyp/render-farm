@@ -177,7 +177,7 @@ def download(client, job, dest):
     require(job["status"] == "succeeded", "任务尚未成功，先用 jobs 查看状态")
     destination(dest, job["kind"])
     size = job["result_bytes"]
-    require(type(size) is int and 0 < size <= 2 * GIB, "结果大小异常")
+    require(type(size) is int and 0 < size <= 32 * GIB, "结果大小异常")
     checksum = hashlib.sha256()
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         part = Path(tmp) / "output"
@@ -286,7 +286,7 @@ def render(client, args):
         params.update(height=args.height or 0)
     with source.open("rb") as f:
         size = os.fstat(f.fileno()).st_size
-        require(0 < size <= GIB, "输入文件不能为空或超过 1 GiB")
+        require(0 < size <= 32 * GIB, "输入文件不能为空或超过 32 GiB")
         job = client.api("POST", "/v1/jobs?" + urlencode(params), f, size)
     path = endpoint(job["id"])
     previous = ""

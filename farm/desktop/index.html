@@ -135,9 +135,9 @@
       </div>
       <div class="stat-card clickable" id="kpi-storage-card" title="点击设置自动清理阈值或一键清理">
         <span class="stat-label">主控存储（点此清理/设阈值）</span>
-        <strong class="stat-value" id="kpi-storage">0 / 64 GB</strong>
+        <strong class="stat-value" id="kpi-storage">0 / 128 GB</strong>
         <div class="mini-meter"><i id="kpi-storage-bar"></i></div>
-        <span class="stat-sub" id="kpi-storage-sub">自动清理阈值 32 GB</span>
+        <span class="stat-sub" id="kpi-storage-sub">自动清理阈值 64 GB</span>
       </div>
       <div class="stat-card clickable" id="kpi-exe-card" title="点击拉取最新 render-node.exe 到本机">
         <span class="stat-label">内网 EXE 分发包</span>
@@ -484,12 +484,12 @@
         <span><strong>启用主控超阈值自动清理</strong>（超过下方阈值时，自动按最旧时间清理已完成/失败任务降至阈值的 70%，绝不删除运行中或排队中的任务）</span>
       </label>
       <div class="win-input-row">
-        <input id="st-threshold-input" type="number" min="1" max="64" step="1" value="32" aria-label="自动清理阈值（GB）">
+        <input id="st-threshold-input" type="number" min="1" max="128" step="1" value="64" aria-label="自动清理阈值（GB）">
         <span class="unit-label">GB</span>
-        <button type="button" class="sm preset-btn" data-gb="10">10 GB</button>
-        <button type="button" class="sm preset-btn" data-gb="20">20 GB</button>
+        <button type="button" class="sm preset-btn" data-gb="16">16 GB</button>
         <button type="button" class="sm preset-btn" data-gb="32">32 GB</button>
-        <button type="button" class="sm preset-btn" data-gb="48">48 GB</button>
+        <button type="button" class="sm preset-btn" data-gb="64">64 GB</button>
+        <button type="button" class="sm preset-btn" data-gb="96">96 GB</button>
         <button type="button" id="st-save-policy" class="primary sm">保存策略</button>
       </div>
     </div>

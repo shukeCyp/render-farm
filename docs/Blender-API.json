@@ -78,7 +78,7 @@
           "任务"
         ],
         "summary": "上传一个任务",
-        "description": "上传已打包的 .blend（最大 1 GiB），单进程整镜头或帧段连渲并打包 ZIP 返回。",
+        "description": "上传已打包的 .blend（最大 32 GiB），单进程整镜头或帧段连渲并打包 ZIP 返回。",
         "operationId": "submit_v1_jobs_post",
         "parameters": [
           {
@@ -370,7 +370,7 @@
             }
           },
           "413": {
-            "description": "空文件或超过 1 GiB"
+            "description": "空文件或超过 32 GiB"
           },
           "429": {
             "description": "已有 5 个活跃任务"

@@ -35,14 +35,14 @@ curl --noproxy '*' -fsS '{{BASE}}/v1/jobs/ID'
 curl --noproxy '*' -fsS '{{BASE}}/v1/jobs/ID/result' -o result.zip
 ```
 
-GET `{{BASE}}/v1/jobs?limit=50` 列出最近任务。取消任务使用 `DELETE {{BASE}}/v1/jobs/ID` 。结果保留 72 小时（主控存储紧张时自动按 LRU 清理最旧已完成任务），单个输入上限 1 GiB，结果上限 2 GiB。
+GET `{{BASE}}/v1/jobs?limit=50` 列出最近任务。取消任务使用 `DELETE {{BASE}}/v1/jobs/ID` 。结果保留 72 小时（主控存储紧张时自动按 LRU 清理最旧已完成任务），单个输入上限 32 GiB，结果上限 32 GiB。
 
 ## Blender 查询参数
 
 - `name` 必填，带 `.blend` 扩展名的文件名，不含目录，最长 140 字符，按 UTF-8 URL 编码。`kind` 固定为 `blender`，可省略。
 - `gpu` 省略即可（仅允许 `auto`，所有任务调度与分配完全由主控服务控制；传入其他设备名或节点/调度参数均返回 HTTP 422）。
 - `engine` 默认 `cycles`（OptiX/CUDA）。可选 `eevee`、`workbench`。渲染失败时先报告，不自行更换引擎。
-- `all_frames` 默认为 `true`：省略 `frame` / `frame_end` 时自动按 `.blend` 场景自带起止帧在单进程内整镜头连渲并打包为 `.zip`（单次上限 5000 帧、结果上限 2 GiB）。
+- `all_frames` 默认为 `true`：省略 `frame` / `frame_end` 时自动按 `.blend` 场景自带起止帧在单进程内整镜头连渲并打包为 `.zip`（单次上限 5000 帧、结果上限 32 GiB）。
 - `frame` 与 `frame_end` 必须同时指定（范围 1–1048574，且 `frame_end ≥ frame`），用于连渲指定帧段并打包为 `.zip`；**禁止只传 `frame` 进行单帧渲染（返回 HTTP 422）**。`frame_step` 可选，步长 1–100（默认 1）。
 - `samples` 默认 32，范围 1–4096。Workbench 仅支持 1、5、8、11、16、32。
 - `width` 和 `height` 同时指定，各 16–8192 像素。省略时沿用场景。`scale` 为 1–200 的百分比，缩放后总像素不超过 8192²。

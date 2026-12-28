@@ -19,6 +19,8 @@ import zipfile
 from pathlib import Path
 
 GIB = 1024**3
+MAX_INPUT_BYTES = 32 * GIB
+MAX_OUTPUT_BYTES = 32 * GIB
 KINDS = ("ffmpeg", "blender")
 LOCAL_GPU = "LOCAL"
 DEVICES = ("CPU", LOCAL_GPU)
@@ -506,7 +508,7 @@ def _execute(
             if not rendered:
                 raise RuntimeError("未生成任何序列帧 PNG")
             out = work / "result.zip"
-            with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as zf:
+            with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
                 for png in rendered:
                     zf.write(png, png.name)
         else:

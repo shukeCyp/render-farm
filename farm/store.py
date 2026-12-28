@@ -13,10 +13,12 @@ from pathlib import Path
 from fastapi import HTTPException
 
 GIB = 1024**3
+MAX_INPUT_BYTES = 32 * GIB
+MAX_OUTPUT_BYTES = 32 * GIB
 LEASE = 90
 MAX_TRIES = 3
 MAX_ACTIVE = 5
-MAX_STORAGE = max(4, int(os.getenv("FARM_MAX_STORAGE_GIB", "64"))) * GIB
+MAX_STORAGE = max(4, int(os.getenv("FARM_MAX_STORAGE_GIB", "128"))) * GIB
 RETENTION = 72 * 3600
 EVICT_GRACE = 600  # Keep freshly finished results at least 10 minutes before LRU eviction.
 WORKER_ACTIONS = ("pause", "resume", "cleanup", "restart", "update", "stop")
@@ -202,7 +204,7 @@ class Queue:
         )
 
     def storage_policy(self):
-        default_threshold = min(32.0, MAX_STORAGE / GIB * 0.75)
+        default_threshold = min(64.0, MAX_STORAGE / GIB * 0.75)
         policy = {
             "auto_cleanup": True,
             "threshold_gib": round(default_threshold, 1) if default_threshold >= 1.0 else default_threshold,

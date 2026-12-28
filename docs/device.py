@@ -112,8 +112,8 @@ class Handler(BaseHTTPRequestHandler):
         remaining = int(length)
         headers = {"Connection": "close"}
         if self.command == "POST":
-            if not 0 < remaining <= 1024**3:
-                return self.reject(413, "文件不能为空或超过 1 GiB")
+            if not 0 < remaining <= 32 * 1024**3:
+                return self.reject(413, "文件不能为空或超过 32 GiB")
             if self.headers.get_content_type() != "application/octet-stream":
                 return self.reject(415, "请选择二进制文件")
             headers.update({"Content-Type": "application/octet-stream", "Content-Length": str(remaining)})

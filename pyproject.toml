@@ -1,6 +1,6 @@
 [project]
 name = "render-farm"
-version = "0.3.2"
+version = "0.3.3"
 description = "局域网 Blender 渲染集群：Linux/macOS 主控远控 + Windows 原生 NVIDIA render-node.exe"
 requires-python = ">=3.12,<3.15"
 dependencies = [

@@ -258,7 +258,7 @@ def test_invalid_parameters(api, params):
     ("metadata", "status"),
     [
         ({"Content-Type": "text/plain"}, 415),
-        ({"Content-Length": str(store.GIB + 1)}, 413),
+        ({"Content-Length": str(store.MAX_INPUT_BYTES + 1)}, 413),
         ({"Content-Length": "7"}, 400),
         ({"Content-Length": "5"}, 413),
     ],

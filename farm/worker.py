@@ -36,9 +36,9 @@ from .render import (
     validate,
 )
 
-WORKER_VERSION = "0.3.3"
+WORKER_VERSION = "0.3.4"
 IMAGE = "render-node:1"
-JOB_TIMEOUT = 2 * 3600
+JOB_TIMEOUT = 12 * 3600
 CLEANUP_INTERVAL = 1800  # Periodic local work-dir sweep every 30 minutes when idle.
 RESTART_EXIT_CODE = 75
 UPDATE_EXIT_CODE = 76

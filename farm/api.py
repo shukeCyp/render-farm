@@ -29,7 +29,7 @@ from .hub import PROBE, ROOT, lan_subnet, private
 from .render import is_sequence, validate
 from .store import GIB, MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, Queue, show
 
-APP_VERSION = "0.3.3"
+APP_VERSION = "0.3.4"
 STATIC = Path(__file__).with_name("static")
 WINDOWS_BUNDLE_FILES = (
     "farm/__init__.py",

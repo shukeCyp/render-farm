@@ -199,7 +199,11 @@
           <p id="empty-note">在这里跟踪进度，下载渲染结果。</p>
         </div>
         <ul id="jobs" aria-label="任务列表"></ul>
-        <p class="small" id="retention" hidden>显示最近 50 个任务，结果保留 72 小时。</p>
+        <nav id="pagination" class="pagination" aria-label="任务分页" hidden>
+          <span class="page-info" id="page-info"></span>
+          <div class="page-controls" id="page-controls"></div>
+        </nav>
+        <p class="small" id="retention" hidden>显示最近 100 个任务（每页 10 条），结果保留 72 小时。</p>
       </section>
     </div>
   </main>
@@ -209,11 +213,39 @@
       <div class="info">
         <strong dir="auto"></strong>
         <div class="meta"></div>
+        <div class="note" hidden></div>
         <div class="reason" hidden></div>
       </div>
       <span class="status"></span>
-      <button class="action" type="button"></button>
+      <div class="actions">
+        <button class="action partial" type="button" hidden></button>
+        <button class="action primary-action" type="button"></button>
+      </div>
     </li>
   </template>
+  <div id="log-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="log-title" hidden>
+    <div class="modal-backdrop" id="log-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="modal-title-wrap">
+          <h2 id="log-title">失败任务日志</h2>
+          <p class="small" id="log-subtitle"></p>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="log-download" class="quiet">下载 .log</button>
+          <button type="button" id="log-copy" class="quiet">复制日志</button>
+          <button type="button" id="log-close" class="quiet" aria-label="关闭日志弹窗">关闭</button>
+        </div>
+      </div>
+      <p class="alert" id="log-error" hidden></p>
+      <dl class="log-meta" id="log-meta"></dl>
+      <div class="log-toolbar">
+        <input type="search" id="log-search" placeholder="筛选日志关键词（如 Error、CUDA、UNPACKED、Frame）" autocomplete="off" spellcheck="false">
+        <label class="log-toggle"><input type="checkbox" id="log-only-errors"><span>仅看关键报错行</span></label>
+        <span class="small" id="log-stats"></span>
+      </div>
+      <pre class="log-body" id="log-body"></pre>
+    </div>
+  </div>
 </body>
 </html>

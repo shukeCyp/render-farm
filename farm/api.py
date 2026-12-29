@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import anyio
-from fastapi import Depends, Header, HTTPException, Query, Request
+from fastapi import Body, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
@@ -29,7 +29,7 @@ from .hub import PROBE, ROOT, lan_subnet, private
 from .render import is_sequence, validate
 from .store import GIB, MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, Queue, show
 
-APP_VERSION = "0.3.4"
+APP_VERSION = "0.3.5"
 STATIC = Path(__file__).with_name("static")
 WINDOWS_BUNDLE_FILES = (
     "farm/__init__.py",
@@ -71,6 +71,19 @@ class Job(BaseModel):
     result_bytes: int
     options: dict[str, int | str | bool]
     error: str | None
+    has_log: bool = False
+    stop_partial: bool = False
+    note: str = ""
+
+
+class JobLog(Job):
+    worker: str = ""
+    log: str = ""
+
+
+class FailReport(BaseModel):
+    summary: str = Field(default="", max_length=500)
+    log: str = Field(default="", max_length=131072)
 
 
 class Claim(BaseModel):
@@ -709,7 +722,7 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
             return q.submit(owner, name, kind, gpu, options, part)
 
     @app.get("/v1/jobs", summary="列出我的最近任务", tags=["任务"])
-    def listing(limit: int = Query(50, ge=1, le=200), owner=Depends(member)) -> list[Job]:
+    def listing(limit: int = Query(100, ge=1, le=200), owner=Depends(member)) -> list[Job]:
         with q.db() as db:
             return [
                 show(row)
@@ -723,9 +736,22 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
         with q.db() as db:
             return show(q.owned(db, owner, job_id))
 
+    @app.get("/v1/jobs/{job_id}/log", summary="查看我的任务日志", tags=["任务"])
+    def job_log(job_id: JobID, owner=Depends(member)) -> JobLog:
+        with q.db() as db:
+            return show(q.owned(db, owner, job_id), include_worker=True, include_log=True)
+
     @app.delete("/v1/jobs/{job_id}", summary="取消等待中或执行中的任务", tags=["任务"])
     def cancel(job_id: JobID, owner=Depends(member)) -> Job:
         return q.cancel(owner, job_id)
+
+    @app.post(
+        "/v1/jobs/{job_id}/stop-partial",
+        summary="提前结束运行中的序列任务并打包返回已渲染帧",
+        tags=["任务"],
+    )
+    def stop_partial(job_id: JobID, owner=Depends(member)) -> Job:
+        return q.request_stop_partial(owner, job_id)
 
     @app.get(
         "/v1/jobs/{job_id}/result",
@@ -783,21 +809,30 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
 
     @app.post("/internal/{job_id}/renew", include_in_schema=False)
     def renew(job_id: JobID, lease: Lease, name=Depends(worker)):
-        q.renew(name, job_id, lease)
-        return {"ok": True}
+        stop_requested = q.renew(name, job_id, lease)
+        return {"ok": True, "stop_partial": stop_requested}
 
     @app.post("/internal/{job_id}/fail", include_in_schema=False)
     def fail(
         job_id: JobID,
         lease: Lease,
         code: Literal["timeout", "transfer", "render", "large"],
+        report: Annotated[FailReport | None, Body()] = None,
         name=Depends(worker),
     ):
-        q.finish(name, job_id, lease, error=errors[code])
+        summary = _scrub_tokens(report.summary).strip() if report and report.summary else ""
+        log_text = _scrub_tokens(report.log) if report and report.log else ""
+        q.finish(name, job_id, lease, error=summary or errors[code], log=log_text)
         return {"ok": True}
 
     @app.put("/internal/{job_id}/result", include_in_schema=False)
-    async def finish(request: Request, job_id: JobID, lease: Lease, name=Depends(worker)):
+    async def finish(
+        request: Request,
+        job_id: JobID,
+        lease: Lease,
+        note: str = Query(default="", max_length=300),
+        name=Depends(worker),
+    ):
         with q.db() as db:
             q.leased(db, name, job_id, lease)
         async with upload(request, q, MAX_OUTPUT_BYTES, incoming=False) as part:
@@ -805,7 +840,7 @@ def create_app(directory=None, mode=None, network=None, *, lan=False):
                 lan_worker(request)
             else:
                 worker(request, await bearer(request))
-            q.finish(name, job_id, lease, part=part)
+            q.finish(name, job_id, lease, part=part, note=_scrub_tokens(note))
         return {"ok": True}
 
     return app

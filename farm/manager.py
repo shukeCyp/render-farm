@@ -344,6 +344,12 @@ class Desktop:
         return f"已取消任务「{job['name']}」（{clean[:8]}）。"
 
     @_operation
+    def stop_partial_job(self, job_id):
+        clean = str(job_id or "").strip()
+        job = self._q.request_stop_partial_admin(clean)
+        return f"已通知节点提前收尾「{job['name']}」（{clean[:8]}），当前帧完成后将打包返回已渲帧。"
+
+    @_operation
     def retry_job(self, job_id):
         clean = str(job_id or "").strip()
         job = self._q.retry_admin(clean)

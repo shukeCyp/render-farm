@@ -481,6 +481,19 @@
     await perform("cancel_job", j.id);
   }
 
+  async function stopPartialJob(j) {
+    if (locked() || j.stop_partial) return;
+    const yes = await ask(
+      "提前收尾并取回已渲帧 · " + j.name,
+      "节点 " + (j.worker || "GPU") + " 将在当前帧完成后停止后续帧，并把已渲染完成的 PNG 打包回传供下载。",
+      [],
+      "确认收尾",
+      false,
+    );
+    if (!yes) return;
+    await perform("stop_partial_job", j.id);
+  }
+
   async function retryJob(j) {
     if (locked()) return;
     await perform("retry_job", j.id);
@@ -728,8 +741,10 @@
             : j.status === "failed"
               ? "stage-pill err"
               : "stage-pill";
-    const statusChildren = [el("span", statusLabels[j.status] || j.status, sCls)];
+    const statusText = j.status === "running" && j.stop_partial ? "收尾中" : (statusLabels[j.status] || j.status);
+    const statusChildren = [el("span", statusText, sCls)];
     if (j.error) statusChildren.push(el("small", j.error, "err-text"));
+    else if (j.note) statusChildren.push(el("small", j.note));
     else if (j.attempts > 1) statusChildren.push(el("small", "第 " + j.attempts + " 次尝试"));
     cell(tr, ...statusChildren);
 
@@ -757,6 +772,12 @@
     // 6. Actions
     const ops = el("div", undefined, "ops");
     if (j.status === "running" || j.status === "queued") {
+      const isSeq = j.kind === "blender" && (j.options?.all_frames || j.options?.frame_end !== undefined);
+      if (j.status === "running" && isSeq) {
+        const pBtn = btn(j.stop_partial ? "收尾中" : "收尾取回", () => stopPartialJob(j), "sm");
+        pBtn.disabled = locked() || Boolean(j.stop_partial);
+        ops.append(pBtn);
+      }
       const cBtn = btn("取消", () => cancelJob(j), "flat error sm");
       cBtn.disabled = locked();
       ops.append(cBtn);
@@ -797,7 +818,7 @@
       return true;
     });
     const sig = JSON.stringify([
-      filtered.map((j) => [j.id, j.status, j.worker, j.result_bytes, j.error]),
+      filtered.map((j) => [j.id, j.status, j.stop_partial, j.note, j.worker, j.result_bytes, j.error]),
       activeTaskFilter,
       taskQuery,
       locked(),

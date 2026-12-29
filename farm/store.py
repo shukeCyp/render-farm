@@ -21,6 +21,7 @@ MAX_ACTIVE = 5
 MAX_STORAGE = max(4, int(os.getenv("FARM_MAX_STORAGE_GIB", "128"))) * GIB
 RETENTION = 72 * 3600
 EVICT_GRACE = 600  # Keep freshly finished results at least 10 minutes before LRU eviction.
+MAX_LOG_CHARS = 131072
 WORKER_ACTIONS = ("pause", "resume", "cleanup", "restart", "update", "stop")
 
 
@@ -28,7 +29,7 @@ def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def show(row, *, include_worker=False):
+def show(row, *, include_worker=False, include_log=False):
     fields = (
         "id",
         "kind",
@@ -73,9 +74,14 @@ def show(row, *, include_worker=False):
         "duration_sec": duration_sec,
         "wait_sec": wait_sec,
         "options": json.loads(row["options"]),
+        "has_log": bool(row["log"]) if "log" in keys else False,
+        "stop_partial": bool(row["stop_partial"]) if "stop_partial" in keys else False,
+        "note": (row["note"] or "") if "note" in keys else "",
     }
     if include_worker:
         data["worker"] = (row["worker"] or "") if "worker" in keys else ""
+    if include_log:
+        data["log"] = (row["log"] or "") if "log" in keys else ""
     return data
 
 
@@ -96,7 +102,8 @@ class Queue:
               created_at REAL NOT NULL, updated_at REAL NOT NULL,
               input_bytes INTEGER NOT NULL, result_bytes INTEGER DEFAULT 0,
               assigned_gpu TEXT, worker TEXT, lease TEXT, expires REAL,
-              attempts INTEGER DEFAULT 0, error TEXT);
+              attempts INTEGER DEFAULT 0, error TEXT, log TEXT DEFAULT '',
+              stop_partial INTEGER DEFAULT 0, note TEXT DEFAULT '');
             CREATE INDEX IF NOT EXISTS by_status ON jobs(status, created_at);
             CREATE INDEX IF NOT EXISTS by_member ON jobs(owner, created_at);
             CREATE TABLE IF NOT EXISTS nodes(
@@ -129,7 +136,13 @@ class Queue:
                 if col not in cols:
                     db.execute(f"ALTER TABLE nodes ADD COLUMN {col} {ddl}")
             job_cols = {r["name"] for r in db.execute("PRAGMA table_info(jobs)")}
-            for col, ddl in (("started_at", "REAL DEFAULT 0"), ("finished_at", "REAL DEFAULT 0")):
+            for col, ddl in (
+                ("started_at", "REAL DEFAULT 0"),
+                ("finished_at", "REAL DEFAULT 0"),
+                ("log", "TEXT DEFAULT ''"),
+                ("stop_partial", "INTEGER DEFAULT 0"),
+                ("note", "TEXT DEFAULT ''"),
+            ):
                 if col not in job_cols:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {col} {ddl}")
 
@@ -198,6 +211,7 @@ class Queue:
             error=CASE WHEN attempts>=? THEN '节点多次失联，请检查后重新提交' ELSE NULL END,
             started_at=CASE WHEN attempts>=? THEN started_at ELSE 0 END,
             finished_at=CASE WHEN attempts>=? THEN ? ELSE 0 END,
+            stop_partial=0,note='',
             assigned_gpu=NULL,worker=NULL,lease=NULL,expires=NULL,updated_at=?
             WHERE status='running' AND expires<=?""",
             (MAX_TRIES, MAX_TRIES, MAX_TRIES, MAX_TRIES, now, now, now),
@@ -406,11 +420,45 @@ class Queue:
             if r["status"] not in {"queued", "running"}:
                 raise HTTPException(409, "任务已结束")
             db.execute(
-                """UPDATE jobs SET status='cancelled',updated_at=?,finished_at=?,lease=NULL,expires=NULL
+                """UPDATE jobs SET status='cancelled',updated_at=?,finished_at=?,
+                          stop_partial=0,lease=NULL,expires=NULL
                           WHERE id=?""",
                 (now, now, job),
             )
             return show(self.owned(db, owner, job))
+
+    @staticmethod
+    def _supports_partial(row) -> bool:
+        if row["kind"] != "blender":
+            return False
+        opts = json.loads(row["options"])
+        return bool(opts.get("all_frames") or opts.get("frame_end") is not None)
+
+    def request_stop_partial(self, owner, job):
+        now = time.time()
+        with self.db() as db:
+            r = self.owned(db, owner, job)
+            if r["status"] != "running":
+                raise HTTPException(409, "仅运行中的任务支持提前收尾并取回已渲帧")
+            if not self._supports_partial(r):
+                raise HTTPException(409, "仅 Blender 序列帧任务支持提前收尾并返回已渲帧")
+            if not r["stop_partial"]:
+                db.execute("UPDATE jobs SET stop_partial=1,updated_at=? WHERE id=?", (now, job))
+            return show(self.owned(db, owner, job))
+
+    def request_stop_partial_admin(self, job):
+        now = time.time()
+        with self.db() as db:
+            r = db.execute("SELECT * FROM jobs WHERE id=?", (job,)).fetchone()
+            if not r:
+                raise ValueError("任务不存在或已过期。")
+            if r["status"] != "running":
+                raise ValueError("仅运行中的任务支持提前收尾并取回已渲帧。")
+            if not self._supports_partial(r):
+                raise ValueError("仅 Blender 序列帧任务支持提前收尾并返回已渲帧。")
+            if not r["stop_partial"]:
+                db.execute("UPDATE jobs SET stop_partial=1,updated_at=? WHERE id=?", (now, job))
+            return show(db.execute("SELECT * FROM jobs WHERE id=?", (job,)).fetchone(), include_worker=True)
 
     def cancel_admin(self, job):
         now = time.time()
@@ -421,7 +469,8 @@ class Queue:
             if r["status"] not in {"queued", "running"}:
                 raise ValueError("任务已结束，无需取消。")
             db.execute(
-                """UPDATE jobs SET status='cancelled',updated_at=?,finished_at=?,lease=NULL,expires=NULL
+                """UPDATE jobs SET status='cancelled',updated_at=?,finished_at=?,
+                          stop_partial=0,lease=NULL,expires=NULL
                           WHERE id=?""",
                 (now, now, job),
             )
@@ -442,7 +491,8 @@ class Queue:
             out = self.files / (job + ".out")
             out.unlink(missing_ok=True)
             db.execute(
-                """UPDATE jobs SET status='queued', attempts=0, error=NULL, result_bytes=0,
+                """UPDATE jobs SET status='queued', attempts=0, error=NULL, log='',
+                   stop_partial=0, note='', result_bytes=0,
                    assigned_gpu=NULL, worker=NULL, lease=NULL, expires=NULL,
                    started_at=0, finished_at=0, updated_at=?
                    WHERE id=?""",
@@ -789,11 +839,12 @@ class Queue:
     def renew(self, worker, job, lease):
         now = time.time()
         with self.db() as db:
-            self.leased(db, worker, job, lease)
+            row = self.leased(db, worker, job, lease)
             db.execute("UPDATE jobs SET expires=? WHERE id=?", (now + LEASE, job))
             db.execute("UPDATE nodes SET last_seen=? WHERE name=?", (now, worker))
+            return bool(row["stop_partial"])
 
-    def finish(self, worker, job, lease, *, part=None, error=None):
+    def finish(self, worker, job, lease, *, part=None, error=None, log=None, note=None):
         with self.db() as db:
             self.leased(db, worker, job, lease)
             size = 0
@@ -802,9 +853,12 @@ class Queue:
                 self.space(db, size)
                 part.replace(self.files / (job + ".out"))
             now = time.time()
+            clean_log = str(log or "")[-MAX_LOG_CHARS:] if error else ""
+            clean_note = str(note or "").strip()[:300]
             db.execute(
-                """UPDATE jobs SET status=?,updated_at=?,finished_at=?,error=?,result_bytes=?,lease=NULL,expires=NULL
+                """UPDATE jobs SET status=?,updated_at=?,finished_at=?,error=?,log=?,
+                          stop_partial=0,note=?,result_bytes=?,lease=NULL,expires=NULL
                           WHERE id=?""",
-                ("failed" if error else "succeeded", now, now, error, size, job),
+                ("failed" if error else "succeeded", now, now, error, clean_log, clean_note, size, job),
             )
         self.auto_cleanup_if_needed()

@@ -33,12 +33,14 @@ from .render import (
     _binary,
     detect_nvidia_gpu,
     is_sequence,
+    pack_partial_frames,
     validate,
 )
 
-WORKER_VERSION = "0.3.4"
+WORKER_VERSION = "0.3.5"
 IMAGE = "render-node:1"
 JOB_TIMEOUT = 12 * 3600
+PARTIAL_GRACE_SEC = 30.0
 CLEANUP_INTERVAL = 1800  # Periodic local work-dir sweep every 30 minutes when idle.
 RESTART_EXIT_CODE = 75
 UPDATE_EXIT_CODE = 76
@@ -234,9 +236,285 @@ def _kill_tree(proc, container, use_docker):
         proc.wait(timeout=10)
 
 
-def render_one(args, job, directory, lost):
+def _read_log_excerpt(path: Path, head_bytes: int = 8192, tail_bytes: int = 65536) -> str:
+    try:
+        with path.open("rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            if size == 0:
+                return ""
+            if size <= head_bytes + tail_bytes:
+                f.seek(0)
+                return f.read().decode("utf-8", "replace").replace("\x00", "").strip()
+            f.seek(0)
+            head = f.read(head_bytes).decode("utf-8", "replace").replace("\x00", "").rstrip()
+            f.seek(max(0, size - tail_bytes))
+            tail = f.read().decode("utf-8", "replace").replace("\x00", "").lstrip()
+        omitted = size - head_bytes - tail_bytes
+        return (
+            f"{head}\n\n"
+            f"...（原始日志共 {size / 1024:.1f} KiB，中间省略约 {omitted / 1024:.1f} KiB 常规进度输出）...\n\n"
+            f"{tail}"
+        ).strip()
+    except OSError:
+        return ""
+
+
+def _gpu_snapshot(args) -> str:
+    if getattr(args, "gpu", "") == "CPU":
+        return "CPU 模式（未使用 GPU）"
+    try:
+        kwargs = {"creationflags": _no_window_flag()} if sys.platform == "win32" else {}
+        res = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=index,name,driver_version,memory.used,memory.total,utilization.gpu,temperature.gpu",
+                "--format=csv,noheader",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            check=False,
+            **kwargs,
+        )
+        lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
+        if lines:
+            return " | ".join(lines)
+        err = (res.stderr or "").strip()
+        return f"nvidia-smi 无输出（rc={res.returncode} {err[:160]}）"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"无法获取 GPU 快照（{type(exc).__name__}）"
+
+
+def _explain_exit_code(returncode: int | None) -> str:
+    if returncode is None:
+        return "无退出码（进程被提前终止）"
+    unsigned = returncode & 0xFFFFFFFF
+    hints = {
+        0xC0000005: "Windows 访问冲突 (ACCESS_VIOLATION)，常见于 GPU 显存不足、显卡驱动崩溃、损坏几何体/修改器或内存溢出",
+        0xC00000FD: "Windows 栈溢出 (STACK_OVERFLOW)",
+        0xC000013A: "进程被 Ctrl+C 或外部关闭信号终止",
+        0xC0000409: "Windows 栈缓冲区异常 (STATUS_STACK_BUFFER_OVERRUN)",
+    }
+    if unsigned in hints:
+        return f"{returncode} (0x{unsigned:08X}) — {hints[unsigned]}"
+    if returncode in (-9, 137):
+        return f"{returncode} — SIGKILL，常见于系统内存不足被 OOM Killer 强杀或外部终止"
+    if returncode in (-11, 139):
+        return f"{returncode} — SIGSEGV 段错误，常见于显卡驱动异常或显存/内存越界"
+    if returncode == 1:
+        return "1 — 渲染脚本或 Blender 主动报错退出（请查看下方关键错误与完整输出）"
+    return str(returncode)
+
+
+def _extract_key_lines(raw_log: str, limit: int = 45) -> list[str]:
+    if not raw_log:
+        return []
+    key_pat = re.compile(
+        r"(Traceback \(most recent call last\)|^\s*File \".*\", line \d+|"
+        r"\w*(?:Error|Exception):|EXCEPTION_|CUDA|OptiX|OPTIX_|Out of memory|Illegal address|"
+        r"Pack Resources|UNPACKED:|未打包|Cannot open|指定相机|场景未设置|Invalid |Failed|Warning:|"
+        r"\[FARM\] (?:Detected|Linked|Scene=|Selected Cycles GPU|Starting sequence|Rendering frame))",
+        re.IGNORECASE,
+    )
+    picked: list[str] = []
+    in_trace = False
+    for raw_line in raw_log.splitlines():
+        line = raw_line.rstrip()
+        if not line:
+            in_trace = False
+            continue
+        if "Traceback (most recent call last)" in line:
+            in_trace = True
+        if in_trace or key_pat.search(line):
+            if not picked or picked[-1] != line:
+                picked.append(line)
+            if in_trace and re.match(r"^[A-Za-z_]\w*(?:Error|Exception):", line.strip()):
+                in_trace = False
+    if len(picked) > limit:
+        return [*picked[:15], f"...（省略中间 {len(picked) - limit} 行匹配记录）...", *picked[-(limit - 15) :]]
+    return picked
+
+
+def _last_render_progress(raw_log: str) -> str:
+    last_farm = ""
+    last_blender = ""
+    for line in raw_log.splitlines():
+        s = line.strip()
+        if "[FARM] Rendering frame " in s or "[FARM] Finished frame " in s:
+            last_farm = s.split("[FARM] ", 1)[1]
+        elif s.startswith("Fra:"):
+            last_blender = s[:140]
+    if last_farm and last_blender:
+        return f"{last_farm} | {last_blender}"
+    return last_farm or last_blender or "未进入逐帧渲染阶段（在打开场景或初始化阶段即退出）"
+
+
+def _diagnose_failure(outcome: str, returncode: int | None, raw_log: str) -> tuple[str, str]:
+    low = raw_log.lower()
+    if outcome == "timeout":
+        hours = JOB_TIMEOUT // 3600
+        return (
+            f"渲染超时：已超过节点 {hours} 小时超时上限",
+            f"单次任务渲染耗时超过 {hours} 小时已被节点自动中止。建议降低采样数/分辨率，或将长镜头拆分为多段帧范围提交。",
+        )
+    if outcome == "transfer":
+        return (
+            "传输或租约中断：节点与主控通信异常",
+            "下载素材、回传结果或心跳续约期间网络中断，导致任务提前终止。请检查局域网连通性与主控磁盘空间。",
+        )
+    if "pack resources" in low or "未打包外部资源" in raw_log or "unpacked:" in low:
+        m = re.search(r"未打包外部资源\s*(\d+)\s*个[:：]\s*([^\n\)]+)", raw_log)
+        extra = f"（共 {m.group(1)} 个，如 {m.group(2).strip()[:120]}）" if m else ""
+        return (
+            f"渲染失败：场景存在未打包的外部资源{extra}",
+            "工程引用了未打包的外部贴图、VDB/Alembic 缓存或链接库。请在 Blender 中执行 File > External Data > Pack Resources 保存后重新提交；若为外部缓存/链接库，请打包或转为本地数据。",
+        )
+    if any(k in low for k in ("out of memory", "cuda_error_out_of_memory", "optix_error_out_of_memory")):
+        return (
+            "渲染失败：GPU 显存不足 (CUDA/OptiX Out of Memory)",
+            "场景显存占用超过当前显卡显存上限。建议降低渲染分辨率/细分级别/大尺寸贴图，关闭多余高模或拆分渲染层。",
+        )
+    if any(k in low for k in ("illegal address", "cuda_error_", "optix_error_", "optix denoiser")):
+        return (
+            "渲染失败：GPU CUDA/OptiX 渲染引擎报错",
+            "显卡驱动或 OptiX/CUDA 内核在渲染期间异常。请检查显卡驱动版本、关闭/更换降噪器，或排查复杂 Shader/置换修改器。",
+        )
+    if "指定相机不存在" in raw_log or "场景未设置活动相机" in raw_log or "no camera found" in low:
+        return (
+            "渲染失败：场景缺少有效的活动相机",
+            "当前场景未设置活动相机，或指定的相机名称不存在。请在 Blender 场景属性中指定活动相机后再提交。",
+        )
+    if "cannot open scene" in low or "file written by newer blender" in low or "not a blend file" in low:
+        return (
+            "渲染失败：.blend 场景文件无法打开、损坏或版本过高",
+            "Blender 无法正常打开该工程文件，可能是文件损坏、传输不完整，或由高于节点 Blender 版本的软件保存。",
+        )
+    if "frame sequence exceeds limit" in low or "invalid scene frame range" in low:
+        return (
+            "渲染失败：场景帧范围无效或超过单次连渲帧数上限",
+            "请检查场景起止帧设置（结束帧须大于等于起始帧，且总帧数不超过单次连渲上限）。",
+        )
+    if "no nvidia optix/cuda gpu available" in low or "未检测到" in raw_log and "gpu" in low:
+        return (
+            "渲染失败：节点未检测到可用的 NVIDIA GPU",
+            "节点显卡驱动异常或 Cycles 未识别到 OptiX/CUDA 设备，请检查该节点 nvidia-smi 与显卡驱动状态。",
+        )
+    unsigned = (returncode & 0xFFFFFFFF) if returncode is not None else 0
+    if unsigned == 0xC0000005 or "exception_access_violation" in low or returncode in (-11, 139):
+        return (
+            "渲染失败：Blender 进程异常崩溃 (访问冲突/段错误)",
+            "Blender 发生底层崩溃，常见于 GPU 显存溢出、系统内存耗尽、显卡驱动崩溃或损坏的网格/修改器/物理缓存。",
+        )
+    if returncode in (-9, 137):
+        return (
+            "渲染失败：Blender 进程被系统强制终止（可能内存溢出 OOM）",
+            "进程收到 SIGKILL 被强制结束，常见于主机内存不足触发 OOM Killer。",
+        )
+    err_line = next(
+        (ln.strip() for ln in reversed(raw_log.splitlines()) if re.match(r"^\w*(?:Error|Exception):\s*", ln.strip())),
+        "",
+    )
+    if err_line:
+        short = err_line[:180]
+        return (
+            f"渲染失败：{short}",
+            "渲染脚本或 Blender 抛出异常退出，请查看下方「关键错误提取」与「完整渲染输出」定位具体报错。",
+        )
+    return (
+        f"渲染失败（退出码 {returncode}），请查看详细日志",
+        "未能自动归类具体原因，请结合下方节点快照、最后渲染进度和 Blender 原始输出进一步排查。",
+    )
+
+
+def _build_failure_report(
+    *,
+    outcome: str,
+    returncode: int | None,
+    elapsed: float,
+    raw_log: str,
+    args,
+    job: dict,
+    node_ctx: dict | None = None,
+    work_root: Path | None = None,
+) -> tuple[str, str]:
+    summary, advice = _diagnose_failure(outcome, returncode, raw_log)
+    ctx = node_ctx or {}
+    label = ctx.get("label") or _detect_label(args)
+    platform_tag = ctx.get("platform") or _platform_tag()
+    blender_ver = ctx.get("blender") or ""
+    free_gb = _disk_free_gb(work_root) if work_root else 0.0
+    gpu_snap = _gpu_snapshot(args)
+    progress = _last_render_progress(raw_log)
+    key_lines = _extract_key_lines(raw_log)
+    options_str = json.dumps(job.get("options") or {}, ensure_ascii=False)
+    input_mib = job.get("input_bytes", 0) / (1024 * 1024)
+    ts_str = time.strftime("%Y-%m-%d %H:%M:%S")
+
+    sections = [
+        "========== 1. 失败诊断摘要 ==========",
+        f"失败时间: {ts_str}",
+        f"失败类型: {outcome}",
+        f"自动归因: {summary}",
+        f"排查建议: {advice}",
+        f"退出码: {_explain_exit_code(returncode)}",
+        f"已运行耗时: {elapsed:.1f}s",
+        f"最后进度: {progress}",
+        "",
+        "========== 2. 节点与硬件快照 ==========",
+        f"节点名称: {label}",
+        f"运行环境: {platform_tag} / worker {WORKER_VERSION} ({'native' if _is_native(args) else 'docker'})",
+        f"Blender 版本: {blender_ver or '未上报'}",
+        f"分配设备: {args.gpu} (device #{getattr(args, 'device', 0)})",
+        f"本地磁盘剩余: {free_gb:.1f} GB" if work_root else "本地磁盘剩余: 未采集",
+        f"GPU 实时快照 (index, name, driver, mem_used, mem_total, util, temp): {gpu_snap}",
+        "",
+        "========== 3. 任务与渲染参数 ==========",
+        f"任务 ID: {job.get('id', '')}",
+        f"任务类型: {job.get('kind', '')}",
+        f"输入大小: {input_mib:.2f} MiB ({job.get('input_bytes', 0)} bytes)",
+        f"渲染参数: {options_str}",
+    ]
+    if key_lines:
+        sections += [
+            "",
+            f"========== 4. 关键错误与阶段提取（共 {len(key_lines)} 行）==========",
+            *key_lines,
+        ]
+    sections += [
+        "",
+        "========== 5. 完整渲染输出（头部 + 尾部）==========",
+        raw_log if raw_log else "（子进程未产生任何 stdout/stderr 输出）",
+    ]
+    return summary, "\n".join(sections)
+
+
+def _format_partial_note(meta: dict) -> str:
+    count = int(meta.get("count") or 0)
+    first = meta.get("first")
+    last = meta.get("last")
+    if first is not None and last is not None:
+        return f"已提前收尾，返回 {count} 帧（第 {first}–{last} 帧）"
+    return f"已提前收尾，返回 {count} 帧"
+
+
+def render_one(
+    args,
+    job,
+    directory,
+    lost,
+    stop_partial: threading.Event | None = None,
+    node_ctx: dict | None = None,
+    work_root: Path | None = None,
+):
     name = "farm-" + secrets.token_hex(12)
     cmd = command(args, job["kind"], directory, job, name)
+    log_path = directory / "render.log"
+    out_dir = directory / "out"
+    stop_flag = out_dir / ".stop_partial"
+    meta_file = out_dir / ".partial_meta.json"
     kwargs = {"stdin": subprocess.DEVNULL, "env": _worker_env(args)}
     if sys.platform == "win32":
         kwargs["creationflags"] = (
@@ -244,31 +522,96 @@ def render_one(args, job, directory, lost):
         )
     else:
         kwargs["start_new_session"] = True
-    proc = subprocess.Popen(cmd, **kwargs)
-    try:
-        stop = time.monotonic() + JOB_TIMEOUT
-        while proc.poll() is None:
-            if lost.wait(0.5):
-                return "transfer"
-            if time.monotonic() >= stop:
-                return "timeout"
-        return None if proc.returncode == 0 else "render"
-    finally:
-        _kill_tree(proc, name, not _is_native(args))
+    started = time.monotonic()
+    outcome = "render"
+    returncode = None
+    partial_deadline: float | None = None
+    with log_path.open("wb") as log_file:
+        proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, **kwargs)
+        try:
+            stop = started + JOB_TIMEOUT
+            while proc.poll() is None:
+                if lost.wait(0.5):
+                    outcome = "transfer"
+                    break
+                if stop_partial is not None and stop_partial.is_set():
+                    if partial_deadline is None:
+                        with contextlib.suppress(OSError):
+                            stop_flag.write_text("1", encoding="utf-8")
+                        partial_deadline = time.monotonic() + PARTIAL_GRACE_SEC
+                        print(f"任务 {job['id'][:8]} 收到提前收尾指令，等待当前帧完成后打包已渲帧…", flush=True)
+                    elif time.monotonic() >= partial_deadline:
+                        outcome = "partial_killed"
+                        break
+                if time.monotonic() >= stop:
+                    outcome = "timeout"
+                    break
+            else:
+                returncode = proc.returncode
+                outcome = None if returncode == 0 else "render"
+        finally:
+            _kill_tree(proc, name, not _is_native(args))
+
+    if outcome is None:
+        if meta_file.is_file():
+            with contextlib.suppress(OSError, ValueError):
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                if isinstance(meta, dict) and meta.get("count"):
+                    return None, "", "", _format_partial_note(meta)
+        return None, "", "", ""
+
+    if stop_partial is not None and stop_partial.is_set() and outcome != "transfer":
+        out_zip = out_dir / "output.zip"
+        meta = pack_partial_frames(out_dir / "_frames", out_zip)
+        if meta is not None:
+            return None, "", "", _format_partial_note(meta)
+        raw_log = _read_log_excerpt(log_path)
+        elapsed = round(time.monotonic() - started, 1)
+        _, report = _build_failure_report(
+            outcome="render",
+            returncode=returncode,
+            elapsed=elapsed,
+            raw_log=raw_log,
+            args=args,
+            job=job,
+            node_ctx=node_ctx,
+            work_root=work_root,
+        )
+        return "render", "已提前停止，但尚未完成任何可返回的帧（0 帧）", report, ""
+
+    raw_log = _read_log_excerpt(log_path)
+    elapsed = round(time.monotonic() - started, 1)
+    summary, report = _build_failure_report(
+        outcome=outcome,
+        returncode=returncode,
+        elapsed=elapsed,
+        raw_log=raw_log,
+        args=args,
+        job=job,
+        node_ctx=node_ctx,
+        work_root=work_root,
+    )
+    if raw_log:
+        print(raw_log[-2000:], file=sys.stderr, flush=True)
+    return outcome, summary, report, ""
 
 
 @contextlib.contextmanager
 def heartbeat(client, base, headers):
-    done, lost = threading.Event(), threading.Event()
+    done, lost, stop_partial = threading.Event(), threading.Event(), threading.Event()
 
     def pulse():
         last = time.monotonic()
-        while not done.wait(12):
+        while not done.wait(6):
             try:
                 r = client.post(base + "/renew", headers=headers, timeout=8)
                 if r.status_code in {401, 403, 409}:
                     break
                 r.raise_for_status()
+                with contextlib.suppress(ValueError):
+                    body = r.json()
+                    if isinstance(body, dict) and body.get("stop_partial"):
+                        stop_partial.set()
                 last = time.monotonic()
             except httpx.HTTPError:
                 if time.monotonic() - last > 55:
@@ -279,7 +622,7 @@ def heartbeat(client, base, headers):
     thread = threading.Thread(target=pulse, daemon=True)
     thread.start()
     try:
-        yield lost
+        yield lost, stop_partial
     finally:
         done.set()
         thread.join(timeout=10)
@@ -290,7 +633,7 @@ def _iter_file(handle, chunk_size: int = 1024 * 1024):
         yield chunk
 
 
-def process(client, args, job, work_root: Path | None = None):
+def process(client, args, job, work_root: Path | None = None, node_ctx: dict | None = None):
     if (
         not isinstance(job, dict)
         or not re.fullmatch("[0-9a-f]{32}", str(job.get("id", "")))
@@ -305,13 +648,21 @@ def process(client, args, job, work_root: Path | None = None):
         validate(job["kind"], job["options"], args.gpu)
     except ValueError as exc:
         print("任务参数不受此节点支持：", exc, file=sys.stderr)
-        client.post(base + "/fail", headers=headers, params={"code": "render"}).raise_for_status()
+        client.post(
+            base + "/fail",
+            headers=headers,
+            params={"code": "render"},
+            json={
+                "summary": f"渲染失败：参数不受当前节点支持（{exc}）"[:500],
+                "log": f"========== 参数校验失败 ==========\n原因: {exc}\n参数: {json.dumps(job.get('options') or {}, ensure_ascii=False)}",
+            },
+        ).raise_for_status()
         return
     started = time.monotonic()
     print(f"开始 {job['id'][:8]} · {job['kind']} · {args.gpu}", flush=True)
     tmp_parent = str(work_root) if (work_root and work_root.is_dir()) else None
     with (
-        heartbeat(client, base, headers) as lost,
+        heartbeat(client, base, headers) as (lost, stop_partial),
         tempfile.TemporaryDirectory(prefix="job-", dir=tmp_parent) as tmp,
     ):
         folder = Path(tmp).resolve()
@@ -321,6 +672,9 @@ def process(client, args, job, work_root: Path | None = None):
         out_ext = "mp4" if job["kind"] == "ffmpeg" else ("zip" if is_sequence(job["options"]) else "png")
         dest = folder / "out" / f"output.{out_ext}"
         error = "transfer"
+        fail_summary = ""
+        fail_log = ""
+        result_note = ""
         try:
             transfer_timeout = httpx.Timeout(60.0, read=300.0, write=300.0)
             with (
@@ -336,16 +690,32 @@ def process(client, args, job, work_root: Path | None = None):
                     f.write(chunk)
             if source.stat().st_size != job["input_bytes"]:
                 raise ValueError("输入传输不完整")
-            error = render_one(args, job, folder, lost)
+            error, fail_summary, fail_log, result_note = render_one(
+                args, job, folder, lost, stop_partial=stop_partial, node_ctx=node_ctx, work_root=work_root
+            )
             if not error and not lost.is_set():
                 if dest.is_symlink() or not dest.is_file() or not dest.stat().st_size:
                     error = "render"
+                    fail_summary = "渲染失败：进程正常退出但未生成有效输出文件"
+                    fail_log = (
+                        "========== 输出校验失败 ==========\n"
+                        f"目标路径: {dest}\n"
+                        "说明: 渲染进程退出码为 0，但输出文件不存在或为空（0 字节）。"
+                    )
                 elif dest.stat().st_size > MAX_OUTPUT_BYTES:
                     error = "large"
+                    fail_summary = f"输出超限：{dest.stat().st_size / GIB:.2f} GiB 超过 {MAX_OUTPUT_BYTES // GIB} GiB 上限"
+                    fail_log = (
+                        "========== 输出超限 ==========\n"
+                        f"输出大小: {dest.stat().st_size} bytes ({dest.stat().st_size / GIB:.2f} GiB)\n"
+                        f"单任务上限: {MAX_OUTPUT_BYTES // GIB} GiB\n"
+                        "建议: 将长镜头拆分为多段帧范围提交，或降低输出分辨率。"
+                    )
                 else:
                     with dest.open("rb") as f:
                         client.put(
                             base + "/result",
+                            params={"note": result_note} if result_note else None,
                             content=_iter_file(f),
                             headers={
                                 **headers,
@@ -355,13 +725,24 @@ def process(client, args, job, work_root: Path | None = None):
                             timeout=transfer_timeout,
                         ).raise_for_status()
                     elapsed = time.monotonic() - started
-                    print(f"完成 {job['id'][:8]}（用时 {elapsed:.1f}s）", flush=True)
+                    extra = f" · {result_note}" if result_note else ""
+                    print(f"完成 {job['id'][:8]}（用时 {elapsed:.1f}s{extra}）", flush=True)
                     return True
         except (httpx.HTTPError, OSError, ValueError) as exc:
             error = "transfer"
+            fail_summary = f"传输失败：{type(exc).__name__}: {exc}"[:500]
+            fail_log = (
+                "========== 任务传输异常 ==========\n"
+                f"异常类型: {type(exc).__name__}\n"
+                f"异常信息: {exc}\n"
+                f"磁盘剩余: {_disk_free_gb(work_root):.1f} GB"
+                if work_root
+                else f"========== 任务传输异常 ==========\n异常类型: {type(exc).__name__}\n异常信息: {exc}"
+            )
             print("任务传输异常", type(exc).__name__, file=sys.stderr)
         if not lost.is_set():
-            client.post(base + "/fail", headers=headers, params={"code": error}).raise_for_status()
+            payload = {"summary": fail_summary[:500], "log": fail_log[-131072:]} if (fail_summary or fail_log) else None
+            client.post(base + "/fail", headers=headers, params={"code": error}, json=payload).raise_for_status()
         return False
 
 
@@ -694,7 +1075,13 @@ def main():
                         _ack(client, cmd_id, False, f"未知指令：{action}")
                     continue
                 if job:
-                    ok = process(client, args, job, work_root=work_root if _is_native(args) else None)
+                    ok = process(
+                        client,
+                        args,
+                        job,
+                        work_root=work_root if _is_native(args) else None,
+                        node_ctx={"label": label, "platform": platform_tag, "blender": blender_ver},
+                    )
                     status_note = (
                         f"最近完成任务 {job['id'][:8]}" if ok else f"任务 {job['id'][:8]} 渲染异常（已上报）"
                     )

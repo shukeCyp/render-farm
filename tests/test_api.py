@@ -182,8 +182,127 @@ def test_cancel_and_failure(api):
     response = client.post(f"/internal/{other}/fail?code=timeout", headers=lease(api, second))
     assert response.status_code == 200
     failed = client.get(f"/v1/jobs/{other}", headers=h["alice"]).json()
-    assert failed["status"] == "failed" and failed["error"]
+    assert failed["status"] == "failed" and failed["error"] and failed["has_log"] is False
     assert client.get(f"/v1/jobs/{other}/result", headers=h["alice"]).status_code == 409
+    empty_log = client.get(f"/v1/jobs/{other}/log", headers=h["alice"]).json()
+    assert empty_log["log"] == "" and empty_log["has_log"] is False
+
+    third = submit(api)["id"]
+    claimed = claim(api)
+    secret_log = "[渲染失败] RuntimeError: CUDA out of memory token=rf_SecretToken123456"
+    fail_with_log = client.post(
+        f"/internal/{third}/fail?code=render",
+        headers=lease(api, claimed),
+        json={
+            "summary": "渲染失败：GPU 显存不足 (CUDA Out of Memory) rf_SecretToken123456",
+            "log": secret_log,
+        },
+    )
+    assert fail_with_log.status_code == 200
+    detail = client.get(f"/v1/jobs/{third}", headers=h["alice"]).json()
+    assert detail["status"] == "failed" and detail["has_log"] is True
+    assert "GPU 显存不足" in detail["error"] and "rf_SecretToken123456" not in detail["error"]
+    log_resp = client.get(f"/v1/jobs/{third}/log", headers=h["alice"])
+    assert log_resp.status_code == 200
+    log_data = log_resp.json()
+    assert "CUDA out of memory" in log_data["log"]
+    assert "rf_SecretToken123456" not in log_data["log"]
+    assert "rf_***" in log_data["log"]
+    assert log_data["worker"] == "w1"
+    assert client.get(f"/v1/jobs/{third}/log", headers=h["bob"]).status_code == 404
+
+
+def test_worker_failure_diagnostics():
+    from types import SimpleNamespace
+
+    from farm import worker
+
+    summary, advice = worker._diagnose_failure(
+        "render",
+        1,
+        "[FARM] Detected 2 unpacked external resource(s):\n"
+        "[FARM]   - UNPACKED: D:\\proj\\tex\\water.exr\n"
+        "RuntimeError: Use File > External Data > Pack Resources before submitting (未打包外部资源 2 个: water.exr, smoke.vdb)",
+    )
+    assert "未打包" in summary and "2" in summary and "Pack Resources" in advice
+
+    summary2, _ = worker._diagnose_failure("render", 0xC0000005, "EXCEPTION_ACCESS_VIOLATION")
+    assert "崩溃" in summary2 or "访问冲突" in summary2
+
+    args = SimpleNamespace(gpu="CPU", device=0, native=True, demo=False, label="test-node")
+    job = {"id": "a" * 32, "kind": "blender", "input_bytes": 1024 * 1024, "options": {"samples": 32}}
+    s, rep = worker._build_failure_report(
+        outcome="render",
+        returncode=1,
+        elapsed=14.2,
+        raw_log="[FARM] Rendering frame 42 (1/100)\nRuntimeError: CUDA_ERROR_OUT_OF_MEMORY\n",
+        args=args,
+        job=job,
+        node_ctx={"label": "win-4060", "platform": "windows", "blender": "Blender 5.2.4 LTS"},
+    )
+    assert "显存不足" in s
+    assert "1. 失败诊断摘要" in rep
+    assert "2. 节点与硬件快照" in rep
+    assert "4. 关键错误与阶段提取" in rep
+    assert "5. 完整渲染输出" in rep
+    assert "Rendering frame 42" in rep
+
+
+def test_stop_partial_flow_and_png_packing(api, tmp_path):
+    import zipfile
+
+    from farm import render as renderer
+
+    client, _, h = api
+    # Single-frame or ffmpeg jobs reject stop-partial
+    ff_job = submit(api)["id"]
+    ff_claimed = claim(api)
+    assert client.post(f"/v1/jobs/{ff_job}/stop-partial", headers=h["alice"]).status_code == 409
+    assert finish(api, ff_claimed).status_code == 200
+
+    # Blender sequence job supports stop-partial -> renew notifies worker -> result saves note
+    seq = client.post(
+        "/v1/jobs?kind=blender&name=shot.blend&gpu=LOCAL&frame=1&frame_end=10&samples=16",
+        content=b"blend-data",
+        headers=h["alice"] | BINARY,
+    )
+    assert seq.status_code == 202
+    jid = seq.json()["id"]
+    # Queued job cannot stop-partial yet
+    assert client.post(f"/v1/jobs/{jid}/stop-partial", headers=h["alice"]).status_code == 409
+    claimed = claim(api, kinds=["blender"])
+    assert claimed["id"] == jid
+    renew_before = client.post(f"/internal/{jid}/renew", headers=lease(api, claimed))
+    assert renew_before.status_code == 200 and renew_before.json()["stop_partial"] is False
+
+    stop_res = client.post(f"/v1/jobs/{jid}/stop-partial", headers=h["alice"])
+    assert stop_res.status_code == 200 and stop_res.json()["stop_partial"] is True
+    renew_after = client.post(f"/internal/{jid}/renew", headers=lease(api, claimed))
+    assert renew_after.status_code == 200 and renew_after.json()["stop_partial"] is True
+
+    note = "已提前收尾，返回 2 帧（第 1–2 帧）"
+    put_res = client.put(
+        f"/internal/{jid}/result",
+        params={"note": note},
+        content=b"PK\x05\x06" + b"\x00" * 18,
+        headers=lease(api, claimed) | BINARY,
+    )
+    assert put_res.status_code == 200
+    done = client.get(f"/v1/jobs/{jid}", headers=h["alice"]).json()
+    assert done["status"] == "succeeded" and done["stop_partial"] is False and done["note"] == note
+
+    # Partial PNG packing includes only valid complete PNGs and skips half-written files
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    valid_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 20 + b"\x00\x00\x00\x00IEND\xaeB\x60\x82"
+    (frames_dir / "0001.png").write_bytes(valid_png)
+    (frames_dir / "0002.png").write_bytes(valid_png)
+    (frames_dir / "0003.png").write_bytes(b"\x89PNG\r\n\x1a\npartial-corrupt")
+    out_zip = tmp_path / "partial.zip"
+    meta = renderer.pack_partial_frames(frames_dir, out_zip)
+    assert meta == {"count": 2, "first": 1, "last": 2}
+    with zipfile.ZipFile(out_zip) as zf:
+        assert sorted(zf.namelist()) == ["0001.png", "0002.png"]
 
 
 def test_retention_cleanup_and_restart(api, clock):

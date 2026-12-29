@@ -152,27 +152,136 @@ progress { width: 100%; margin-top: 12px; accent-color: var(--accent) }
 .count { display: inline-block; font-size: 13px; line-height: 23px; min-width: 23px; padding: 0 6px; text-align: center; margin-left: 8px; border-radius: 8px; background: var(--pale); color: var(--accent); vertical-align: 2px }
 .empty { flex: 1; min-height: 300px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 6px }
 .empty svg { width: 104px; margin-bottom: 10px }
-.job { list-style: none; display: grid; gap: 12px; grid-template-columns: 40px minmax(0, 1fr) auto 74px; align-items: center; padding: 18px 0 }
+.job { list-style: none; display: grid; gap: 12px; grid-template-columns: 40px minmax(0, 1fr) auto auto; align-items: center; padding: 18px 0 }
 .job + .job { border-top: 1px solid #edf1ee }
 .job strong { display: block; overflow-wrap: anywhere; text-align: left }
 .type-icon { width: 40px; height: 40px; border-radius: 12px; background: #f3f6f4; color: var(--accent); padding: 9px }
-.meta, .reason { font-size: 12px; margin-top: 4px; overflow-wrap: anywhere }
+.meta, .reason, .note { font-size: 12px; margin-top: 4px; overflow-wrap: anywhere }
+.note { color: var(--accent); font-weight: 500 }
 .reason { color: var(--red) }
-.status { font-size: 12px; border-radius: 18px; padding: 4px 10px; color: #55605f; background: #f0f3f1 }
+.status { font-size: 12px; border-radius: 18px; padding: 4px 10px; color: #55605f; background: #f0f3f1; white-space: nowrap }
 .queued { background: #fff4de; color: #8a5e12 }
 .running { background: #e8f1fe; color: #2c5a99 }
+.stopping { background: #fff1dc; color: #a15a00 }
 .succeeded { background: var(--pale); color: var(--accent) }
 .failed { background: #fff1ee; color: var(--red) }
-.action { font-size: 13px; min-height: 36px; padding: 6px; color: var(--accent) }
+.actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px }
+.action { font-size: 13px; min-height: 36px; padding: 6px 10px; color: var(--accent); white-space: nowrap }
 .action:not(:disabled):hover { background: var(--pale) }
+.action.partial { color: #8a5200; border-color: #ecd1a2; background: #fffaf0 }
+.action.partial:not(:disabled):hover { background: #fff1d6; border-color: #dfb46b }
 .action.cancel { color: var(--muted) }
 .action.cancel:not(:disabled):hover { color: var(--red); background: #fff1ee }
+.action.log-btn { color: var(--red); border-color: #f0cbc4; background: #fff9f8 }
+.action.log-btn:not(:disabled):hover { background: #fff1ee; border-color: #e4a99d }
+.pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 14px;
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.page-info { font-size: 12.5px; color: var(--muted) }
+.page-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px }
+.page-btn {
+  min-height: 32px;
+  min-width: 32px;
+  padding: 4px 10px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+.page-btn:not(:disabled):hover { background: var(--pale); color: var(--accent); border-color: #b7d8cb }
+.page-btn.active { background: var(--accent); border-color: var(--accent); color: white; font-weight: 600 }
+.page-btn.active:hover { background: #084e43; color: white }
+.page-ellipsis { padding: 0 4px; color: var(--muted); font-size: 13px }
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.modal-backdrop { position: absolute; inset: 0; background: #0f211e80; backdrop-filter: blur(2px) }
+.modal-card {
+  position: relative;
+  z-index: 1;
+  width: min(980px, 100%);
+  max-height: min(90vh, 840px);
+  display: flex;
+  flex-direction: column;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 20px 22px;
+  box-shadow: 0 22px 54px #0e221e33;
+}
+.modal-head { display: flex; align-items: flex-start; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--line) }
+.modal-title-wrap { flex: 1; min-width: 0 }
+.modal-title-wrap h2 { overflow-wrap: anywhere }
+.modal-title-wrap .small { margin-top: 3px; font-family: ui-monospace, monospace; font-size: 12px }
+.modal-actions { display: flex; gap: 8px; flex: none }
+.modal-actions button { min-height: 34px; padding: 5px 12px; font-size: 13px }
+.log-meta {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin: 12px 0;
+  padding: 12px 14px;
+  background: #f7faf8;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+}
+.log-meta dt { font-size: 11.5px; color: var(--muted) }
+.log-meta dd { margin: 2px 0 0; font-size: 12.5px; font-weight: 500; overflow-wrap: anywhere }
+.log-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.log-toolbar input[type="search"] {
+  flex: 1;
+  min-width: 220px;
+  min-height: 34px;
+  padding: 5px 10px;
+  font-size: 13px;
+}
+.log-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+}
+.log-toggle input { min-height: 0; width: 15px; height: 15px; accent-color: var(--accent) }
+.log-toolbar .small { margin: 0; white-space: nowrap }
+.log-body {
+  flex: 1;
+  min-height: 240px;
+  margin: 0;
+  padding: 14px 16px;
+  overflow: auto;
+  border-radius: 11px;
+  background: #101b19;
+  color: #e2f2ec;
+  font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 @media (max-width: 1060px) {
   .wrap { width: calc(100% - 40px) }
   .workspace { grid-template-columns: 340px minmax(0, 1fr); gap: 16px }
   .panel { padding-inline: 18px }
   .banner { margin-bottom: 16px }
-  .job { grid-template-columns: minmax(0, 1fr) auto 64px; gap: 8px }
+  .job { grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px }
   .type-icon { display: none }
   .rack { right: 0 }
 }
@@ -209,8 +318,11 @@ progress { width: 100%; margin-top: 12px; accent-color: var(--accent) }
   .job { grid-template-columns: minmax(0, 1fr) auto }
   .job:last-child { padding-bottom: 2px }
   .info { grid-row: span 2 }
-  .action { min-width: 64px; min-height: 34px }
+  .action { min-width: 76px; min-height: 34px }
   .status { justify-self: center }
+  .log-meta { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .modal { padding: 10px }
+  .modal-card { padding: 16px; max-height: 92vh }
 }
 @media (prefers-reduced-motion: reduce) {
   button { transition: none }

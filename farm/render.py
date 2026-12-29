@@ -33,6 +33,39 @@ def is_sequence(options: dict) -> bool:
     return bool(options.get("all_frames") or options.get("frame_end") is not None)
 
 
+def is_valid_png(path: Path) -> bool:
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        size = path.stat().st_size
+        if size < 33:
+            return False
+        with path.open("rb") as f:
+            head = f.read(8)
+            f.seek(-12, os.SEEK_END)
+            tail = f.read(12)
+        return head == b"\x89PNG\r\n\x1a\n" and tail[4:] == b"IEND\xaeB\x60\x82"
+    except OSError:
+        return False
+
+
+def pack_partial_frames(frames_dir: Path, out_zip: Path) -> dict | None:
+    if not frames_dir.is_dir():
+        return None
+    rendered = sorted(p for p in frames_dir.glob("*.png") if is_valid_png(p))
+    if not rendered:
+        return None
+    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
+        for png in rendered:
+            zf.write(png, png.name)
+    nums = [int(p.stem) for p in rendered if p.stem.isdecimal()]
+    return {
+        "count": len(rendered),
+        "first": min(nums) if nums else None,
+        "last": max(nums) if nums else None,
+    }
+
+
 def validate(kind: str, options: dict, gpu: str) -> None:
     if kind not in KINDS or gpu not in DEVICES:
         raise ValueError("只支持 ffmpeg / blender 和 CPU / LOCAL（本机 NVIDIA GPU）")
@@ -229,27 +262,44 @@ def _run(argv: list[str], work: Path, *, capture: bool = False) -> str:
         env["CUDA_VISIBLE_DEVICES"] = env.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
     elif "CUDA_VISIBLE_DEVICES" in env:
         env["CUDA_VISIBLE_DEVICES"] = env["CUDA_VISIBLE_DEVICES"].split(",")[0]
-    # Blender may put exceptions on stdout. Retain the diagnostic tail without
-    # accumulating a whole production render log in RAM.
+    # Blender/FFmpeg may put exceptions on stdout/stderr. Retain head (startup/scene info)
+    # and tail (crash/traceback) without accumulating a whole production render log in RAM.
     with tempfile.TemporaryFile(dir=work) as log:
         blender = "--python-expr" in argv
+        log_output = blender or not capture
         result = subprocess.run(
             argv,
             check=False,
             cwd=work,
             env=env,
             stdin=subprocess.DEVNULL,
-            stdout=log if blender else (subprocess.PIPE if capture else None),
-            stderr=subprocess.STDOUT if blender else None,
+            stdout=log if log_output else subprocess.PIPE,
+            stderr=subprocess.STDOUT if log_output else None,
             text=True,
             errors="replace",
             **_no_window_kwargs(),
         )
         if result.returncode:
             detail = "请查节点日志"
-            if blender:
-                log.seek(max(0, log.tell() - 32768))
-                lines = log.read().decode("utf-8", "replace").splitlines()
+            if log_output:
+                total_bytes = log.tell()
+                head_limit = 8192
+                tail_limit = 49152
+                if total_bytes <= head_limit + tail_limit:
+                    log.seek(0)
+                    raw_out = log.read().decode("utf-8", "replace")
+                else:
+                    log.seek(0)
+                    head_txt = log.read(head_limit).decode("utf-8", "replace")
+                    log.seek(max(0, total_bytes - tail_limit))
+                    tail_txt = log.read().decode("utf-8", "replace")
+                    omitted = total_bytes - head_limit - tail_limit
+                    raw_out = (
+                        f"{head_txt.rstrip()}\n\n"
+                        f"...（中间省略约 {omitted // 1024} KiB 常规渲染进度输出）...\n\n"
+                        f"{tail_txt.lstrip()}"
+                    )
+                lines = raw_out.splitlines()
                 detail = (
                     next(
                         (line for line in reversed(lines) if re.match(r"^\w+Error: ", line)),
@@ -257,6 +307,8 @@ def _run(argv: list[str], work: Path, *, capture: bool = False) -> str:
                     )
                     or detail
                 )
+                if raw_out.strip():
+                    print(raw_out.strip(), file=sys.stderr, flush=True)
             raise RuntimeError(f"{Path(argv[0]).name} 退出码 {result.returncode}，{detail}")
         return result.stdout or ""
 
@@ -334,42 +386,89 @@ def _ffmpeg(gpu: str, src: Path | None, out: Path, height: int) -> list[str]:
 
 # Executed with Blender's embedded Python. Never interpolate command-line values.
 _BLENDER_SCRIPT = r"""
-import bpy, sys, json, os
+import bpy, sys, json, os, time
+
+def _log(msg):
+    print(f"[FARM] {msg}", flush=True)
+
 target, source, dest, options_json, probe = sys.argv[sys.argv.index("--")+1:][:5]
 options = json.loads(options_json)
 engine = options.get("engine", "cycles")
+app_obj = getattr(bpy, "app", None)
+app_ver = getattr(app_obj, "version_string", "unknown")
+_log(f"Blender {app_ver} | target={target} | engine={engine} | probe={probe} | options={options_json}")
 if probe == "smoke":
     if bpy.app.version != (5, 2, 4):
-        raise RuntimeError("Blender 5.2.4 required for this preflight")
+        raise RuntimeError(f"Blender 5.2.4 required for this preflight (got {app_ver})")
     options = {"width":64, "height":64, "samples":1, "denoise":False}
 if source:
+    src_size = os.path.getsize(source) if os.path.exists(source) else 0
+    _log(f"Opening scene: {os.path.basename(source)} ({src_size / (1024 * 1024):.2f} MiB)")
     opened = bpy.ops.wm.open_mainfile(filepath=source, load_ui=False, use_scripts=False)
     if 'FINISHED' not in opened:
-        raise RuntimeError("Cannot open scene")
+        raise RuntimeError(f"Cannot open scene (result={opened})")
+    unpacked = []
     for path in bpy.utils.blend_paths(absolute=True, packed=False):
-        if "/datafiles/assets/brushes/essentials_brushes-" not in path.replace(chr(92), "/"):
-            raise RuntimeError("Use File > External Data > Pack Resources before submitting")
+        norm = path.replace(chr(92), "/")
+        if "/datafiles/assets/brushes/essentials_brushes-" not in norm:
+            unpacked.append(path)
+    if unpacked:
+        _log(f"Detected {len(unpacked)} unpacked external resource(s):")
+        for item in unpacked[:30]:
+            _log(f"  - UNPACKED: {item}")
+        if len(unpacked) > 30:
+            _log(f"  - ... and {len(unpacked) - 30} more unpacked resource(s)")
+        data_obj = getattr(bpy, "data", None)
+        linked_libs = [lib.filepath for lib in getattr(data_obj, "libraries", [])]
+        if linked_libs:
+            _log(f"Linked .blend libraries ({len(linked_libs)}): {', '.join(linked_libs[:10])}")
+        preview = ", ".join(os.path.basename(p.replace(chr(92), "/")) or p for p in unpacked[:3])
+        raise RuntimeError(
+            f"Use File > External Data > Pack Resources before submitting "
+            f"(未打包外部资源 {len(unpacked)} 个: {preview})"
+        )
 
 scene = bpy.context.scene
 settings = scene.render
+scene_objs = getattr(scene, "objects", None)
+cameras = [obj.name for obj in scene_objs if getattr(obj, "type", None) == "CAMERA"] if scene_objs is not None else []
+if source or probe == "smoke":
+    data_obj = getattr(bpy, "data", None)
+    active_cam = getattr(scene, "camera", None)
+    _log(
+        f"Scene='{getattr(scene, 'name', '')}' | file_ver={getattr(data_obj, 'version', None)} | "
+        f"objects={len(scene_objs) if scene_objs is not None else 0} "
+        f"meshes={len(getattr(data_obj, 'meshes', []))} "
+        f"materials={len(getattr(data_obj, 'materials', []))} "
+        f"images={len(getattr(data_obj, 'images', []))} | "
+        f"frames={getattr(scene, 'frame_start', '?')}..{getattr(scene, 'frame_end', '?')} | "
+        f"res={getattr(settings, 'resolution_x', '?')}x{getattr(settings, 'resolution_y', '?')}@{getattr(settings, 'resolution_percentage', '?')}% | "
+        f"active_camera={getattr(active_cam, 'name', None)} | cameras={cameras[:10]}"
+    )
 scene.frame_set(options.get("frame", 1))
 samples = options.get("samples", 32)
 if engine == "cycles":
     settings.engine = "CYCLES"
     if target == "CPU":
         scene.cycles.device = "CPU"
+        _log("Cycles compute device: CPU")
     else:
         prefs = bpy.context.preferences.addons["cycles"].preferences
         devices = []
+        chosen_backend = ""
         for backend in ("OPTIX", "CUDA"):
             try:
                 prefs.compute_device_type = backend
                 prefs.refresh_devices()
                 found = [d for d in prefs.devices if d.type == backend]
+                dev_list = [f"{getattr(d, 'name', '?')}({d.type})" for d in prefs.devices]
+                _log(f"Cycles backend probe {backend}: {dev_list}")
                 if found:
                     devices = found
+                    chosen_backend = backend
                     break
-            except Exception:
+            except Exception as exc:
+                _log(f"Cycles backend probe {backend} failed: {exc}")
                 continue
         if not devices:
             raise RuntimeError("No NVIDIA OptiX/CUDA GPU available in Blender Cycles")
@@ -385,6 +484,7 @@ if engine == "cycles":
         if not prefs.has_active_device() or any(d.use and d.type == "CPU" for d in prefs.devices):
             raise RuntimeError("Unable to enable local NVIDIA GPU without CPU fallback")
         scene.cycles.device = "GPU"
+        _log(f"Selected Cycles GPU: {getattr(chosen, 'name', 'GPU')} ({chosen_backend}, idx={idx})")
     scene.cycles.samples = samples
     scene.cycles.shading_system = False
     scene.cycles.use_layer_samples = "IGNORE"
@@ -403,6 +503,7 @@ else:
             gpu.init()
         vendor = gpu.platform.vendor_get()
         renderer = gpu.platform.renderer_get()
+        _log(f"Graphics backend: vendor={vendor} renderer={renderer}")
     except Exception as exc:
         raise RuntimeError(f"{engine} requires a working headless GPU graphics context (NVIDIA EGL)") from exc
     if "NVIDIA" not in vendor.upper():
@@ -423,8 +524,10 @@ if source or probe == "smoke":
     if "camera" in options:
         camera = scene.objects.get(options["camera"])
         if camera is None or camera.type != "CAMERA":
-            raise RuntimeError("指定相机不存在或不是相机对象")
+            raise RuntimeError(f"指定相机不存在或不是相机对象: {options['camera']} (可用相机: {cameras[:10]})")
         scene.camera = camera
+    if getattr(scene, "camera", None) is None:
+        raise RuntimeError(f"场景未设置活动相机 (可用相机: {cameras[:10]})")
     if "width" in options:
         settings.resolution_x = options["width"]
         settings.resolution_y = options["height"]
@@ -433,7 +536,9 @@ if source or probe == "smoke":
         settings.resolution_percentage = options["scale"]
     pixels = settings.resolution_x * settings.resolution_y * (settings.resolution_percentage / 100) ** 2
     if pixels > 8192 * 8192:
-        raise RuntimeError("Render resolution too large")
+        raise RuntimeError(
+            f"Render resolution too large ({settings.resolution_x}x{settings.resolution_y} @ {settings.resolution_percentage}%)"
+        )
     if "transparent" in options:
         settings.film_transparent = options["transparent"]
     settings.use_compositing = settings.use_sequencer = settings.use_freestyle = False
@@ -450,16 +555,31 @@ if source or probe == "smoke":
         total_f = ((end_f - start_f) // step_f) + 1
         if total_f > __MAX_SEQUENCE_FRAMES__:
             raise RuntimeError(f"Frame sequence exceeds limit ({total_f} > __MAX_SEQUENCE_FRAMES__)")
+        _log(f"Starting sequence render: frames {start_f}..{end_f} step={step_f} (total={total_f}), camera='{scene.camera.name}'")
         os.makedirs(dest, exist_ok=True)
-        for frame_no in range(start_f, end_f + 1, step_f):
+        stop_file = os.environ.get("FARM_STOP_FILE", "")
+        for idx, frame_no in enumerate(range(start_f, end_f + 1, step_f), start=1):
+            if stop_file and os.path.exists(stop_file):
+                _log(f"Partial stop requested before frame {frame_no}; stopping cleanly after {idx - 1}/{total_f} frame(s)")
+                break
+            t0 = time.monotonic()
+            _log(f"Rendering frame {frame_no} ({idx}/{total_f})")
             scene.frame_set(frame_no)
-            settings.filepath = os.path.join(dest, f"{frame_no:04d}.png")
-            if "FINISHED" not in bpy.ops.render.render(write_still=True):
-                raise RuntimeError(f"Render failed at frame {frame_no}")
+            out_file = os.path.join(dest, f"{frame_no:04d}.png")
+            settings.filepath = out_file
+            res = bpy.ops.render.render(write_still=True)
+            if "FINISHED" not in res:
+                raise RuntimeError(f"Render failed at frame {frame_no} (result={res})")
+            out_sz = os.path.getsize(out_file) if os.path.exists(out_file) else 0
+            _log(f"Finished frame {frame_no} ({idx}/{total_f}) in {time.monotonic() - t0:.1f}s ({out_sz} bytes)")
     else:
+        t0 = time.monotonic()
+        _log(f"Rendering single frame {getattr(scene, 'frame_current', '?')}, camera='{scene.camera.name}'")
         settings.filepath = dest
-        if "FINISHED" not in bpy.ops.render.render(write_still=True):
-            raise RuntimeError("Render failed")
+        res = bpy.ops.render.render(write_still=True)
+        if "FINISHED" not in res:
+            raise RuntimeError(f"Render failed (result={res})")
+        _log(f"Finished single frame in {time.monotonic() - t0:.1f}s")
 """.replace("__MAX_SEQUENCE_FRAMES__", str(MAX_SEQUENCE_FRAMES))
 
 
@@ -501,16 +621,34 @@ def _execute(
             argv = _ffmpeg(gpu, source, out, options.get("height", 0))
             _run(argv, work)
         elif not smoke and is_sequence(options):
-            frames_dir = work / "frames"
-            argv = _blender(gpu, source, frames_dir, options, smoke=False)
-            _run(argv, work)
-            rendered = sorted(p for p in frames_dir.glob("*.png") if p.is_file() and not p.is_symlink())
-            if not rendered:
-                raise RuntimeError("未生成任何序列帧 PNG")
-            out = work / "result.zip"
-            with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
-                for png in rendered:
-                    zf.write(png, png.name)
+            frames_dir = (dest.parent / "_frames") if dest is not None else (work / "frames")
+            if frames_dir.exists():
+                shutil.rmtree(frames_dir, ignore_errors=True)
+            frames_dir.mkdir(parents=True, exist_ok=True)
+            stop_file = (dest.parent / ".stop_partial") if dest is not None else None
+            prev_stop = os.environ.get("FARM_STOP_FILE")
+            try:
+                if stop_file is not None:
+                    os.environ["FARM_STOP_FILE"] = str(stop_file)
+                argv = _blender(gpu, source, frames_dir, options, smoke=False)
+                _run(argv, work)
+                stopped_early = bool(stop_file and stop_file.exists())
+                out = work / "result.zip"
+                meta = pack_partial_frames(frames_dir, out)
+                if meta is None:
+                    raise RuntimeError(
+                        "已提前停止，但尚未完成任何可返回的帧（0 帧）" if stopped_early else "未生成任何序列帧 PNG"
+                    )
+                if stopped_early and dest is not None:
+                    (dest.parent / ".partial_meta.json").write_text(
+                        json.dumps(meta, ensure_ascii=False), encoding="utf-8"
+                    )
+            finally:
+                if prev_stop is None:
+                    os.environ.pop("FARM_STOP_FILE", None)
+                else:
+                    os.environ["FARM_STOP_FILE"] = prev_stop
+                shutil.rmtree(frames_dir, ignore_errors=True)
         else:
             out = work / "result.png"
             argv = _blender(gpu, source, out, options, smoke=smoke)
